@@ -56,14 +56,34 @@ npm run actualizar-osm # actualiza la copia de restaurantes de OpenStreetMap
 npm run check          # revisa la sintaxis de los archivos
 ```
 
-## Publicarlo en internet
+## Publicarlo en internet (Render)
 
-1. Sube la carpeta a un hosting con Node.js (por ejemplo Render, Railway o un VPS).
-2. Comando de inicio: `npm start`. El puerto se toma de la variable `PORT`.
-3. Define la variable `UBADOMI_CLAVE` con una clave segura.
-4. Usa **HTTPS** (la ubicación del navegador y la instalación como app lo exigen).
-5. La carpeta `datos/` debe estar en un disco persistente; si no, se borra en cada despliegue.
-6. Completa `RESPONSABLE` en `config.js` (nombre, NIT/C.C., correo) y, si usas Google Maps, restringe la API key a tu dominio.
+El archivo `render.yaml` ya trae todo configurado: plan Starter con disco de 1 GB, HTTPS y publicación automática cada vez que se sube un cambio a GitHub.
+
+1. En https://render.com entra con tu cuenta de GitHub.
+2. **New → Blueprint** → elige el repositorio `ubadomi` → **Apply**.
+3. Al terminar, en el servicio → **Environment** copia el valor de `UBADOMI_CLAVE`: es la clave del panel del operador.
+4. Entra a `https://<tu-servicio>.onrender.com/operador.html` y, ya con sesión, abre `/api/op/diagnostico`: `ipDetectada` debe ser tu IP pública (si sale una IP de Render, cambia `UBADOMI_PROXY` a `1`).
+5. Completa `RESPONSABLE` en `config.js` (C.C./NIT, correo, WhatsApp) y súbelo a GitHub.
+
+### Variables del servidor
+
+| Variable | Para qué |
+|---|---|
+| `UBADOMI_CLAVE` | Clave del operador (mínimo 12 caracteres). En producción es obligatoria. |
+| `UBADOMI_DEMO` | `0` = modo real (sin comercios ficticios ni controles de prueba); `1` = modo demostración para la sustentación. |
+| `UBADOMI_DISCO` | Carpeta del disco persistente (`/var/data`): ahí quedan `datos/` y las fotos subidas. |
+| `UBADOMI_PROXY` | Cuántos proxies hay delante (Render: `2`). Sirve para limitar abusos por la IP real del visitante. |
+| `NODE_ENV` | `production` exige una clave segura para arrancar. |
+
+### Seguridad incluida
+
+- Los precios, el domicilio y los datos del comercio de un pedido salen del menú del servidor, no del navegador.
+- Límite de solicitudes por IP, bloqueo de 15 minutos tras 8 claves incorrectas y máximo de conexiones en vivo.
+- Cabeceras de seguridad (no se puede incrustar en otra página, HTTPS obligatorio con HSTS) y verificación de integridad (SRI) de Bootstrap y Leaflet.
+- Las peticiones a la API solo aceptan JSON, así que otra página no puede enviar formularios a nombre del visitante.
+- `datos/`, el código del servidor y los archivos de configuración no se sirven por la web.
+- Si usas Google Maps, restringe la API key a tu dominio en Google Cloud.
 
 ## Pendientes conocidos
 

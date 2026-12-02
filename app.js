@@ -55,6 +55,9 @@
 
   // El chat necesita el servidor de UbaDomi (npm start); abierto como archivo no funciona
   const CHAT_OK = location.protocol === "http:" || location.protocol === "https:";
+  // Modo demostración (sustentación): pedido de prueba, control piloto y comercios ficticios.
+  // Abierta como archivo (sin servidor) siempre es demo, porque no hay equipo que gestione pedidos.
+  const MODO_DEMO = CFG.MODO_DEMO !== false || !CHAT_OK;
 
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
@@ -198,7 +201,9 @@
         productos: Array.isArray(r.productos) ? r.productos : [],
         lat: +r.lat, lng: +r.lng,
         fuente: "aliado"
-      }));
+      }))
+      // se filtra después de numerar para que los ids coincidan con los del servidor
+      .filter((r) => MODO_DEMO || !r.demo);
   }
 
   // ---- OpenStreetMap (Overpass) ----
@@ -503,7 +508,9 @@
           </div>
         </div>
       </div>`).join("")
-      : `<div class="col-12 vacio">No hay comercios aliados con esos filtros.</div>`;
+      : estado.aliados.length
+        ? `<div class="col-12 vacio">No hay comercios aliados con esos filtros.</div>`
+        : `<div class="col-12 vacio">Pronto tendremos comercios aliados con menú en línea. Mientras tanto, elige cualquier restaurante de abajo y <button type="button" class="btn btn-link p-0 align-baseline text-ubate-green fw-semibold text-decoration-none" data-abrir-chat>pídelo por el chat</button>: nosotros hablamos con el restaurante.</div>`;
 
     $("#gridOtros").innerHTML = otros.length
       ? otros.map((r) => `<div class="col-sm-6 col-lg-4">${tarjetaLista(r, false)}</div>`).join("")
@@ -834,6 +841,7 @@
         // el servidor respondió con un problema del pedido: se informa y NO se crea demo
         if (e.status) { aviso(e.message, "bi-exclamation-triangle-fill text-warning"); return; }
         console.error(e);
+        if (!MODO_DEMO) { aviso("No hay conexión con el equipo UbaDomi. Revisa tu internet e inténtalo de nuevo.", "bi-wifi-off text-warning"); return; }
         aviso("No hay conexión con el equipo UbaDomi. Se guardó en modo demo.", "bi-exclamation-triangle-fill text-warning");
       } finally {
         btn.disabled = false;
@@ -1027,8 +1035,9 @@
     $("#trkTotal").textContent = formatCOP(totalPedido(p)) + " COP";
 
     // pedido real (gestionado por el equipo) vs. demo/local
-    $("#controlPiloto").classList.toggle("d-none", !!p.remoto);
-    $("#controlPiloto").classList.toggle("d-flex", !p.remoto);
+    const piloto = !p.remoto && MODO_DEMO;
+    $("#controlPiloto").classList.toggle("d-none", !piloto);
+    $("#controlPiloto").classList.toggle("d-flex", piloto);
     $("#notaRemota").classList.toggle("d-none", !p.remoto);
 
     const wa = numeroWhatsApp(p.comercioTel);
@@ -1232,7 +1241,7 @@
       const j = await r.json();
       if (!Array.isArray(j.comercios)) return;
       estado.aliados = cargarAliados(j.comercios);
-      $("#heroAliados").textContent = estado.aliados.length;
+      $("#heroAliados").textContent = estado.aliados.length; $("#heroAliadosFila").classList.toggle("d-none", !estado.aliados.length);
       estado.todos = unir(estado.aliados, estado.externos);
       if (estado.carrito.storeId && !buscarComercio(estado.carrito.storeId)) { estado.carrito = { storeId: null, items: [] }; guardarCarrito(); }
       pintarCarrito();
@@ -1720,6 +1729,9 @@
     const d = guardado.get("ubadomi-direccion", null);
     if (d && d.barrio && isFinite(d.lat)) estado.direccion = d;
     estado.pedido = guardado.get("ubadomi-pedido", null);
+    // fuera del modo demo no se muestran pedidos simulados que hayan quedado guardados
+    if (!MODO_DEMO && estado.pedido && !estado.pedido.remoto) estado.pedido = null;
+    if (!MODO_DEMO) $("#btnPedidoDemo").classList.add("d-none");
     const cli = guardado.get("ubadomi-cliente", null);
     if (cli) { $("#clienteNombre").value = cli.nombre || ""; $("#clienteTelefono").value = cli.telefono || ""; }
   }
@@ -1743,8 +1755,8 @@
         const { lista, copia } = await cargarOSM();
         estado.externos = lista;
         fuente = 'Restaurantes del municipio: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© colaboradores de OpenStreetMap</a>'
-          + (copia ? ` (copia guardada del ${esc(copia)}; el servidor en vivo no respondió)` : "")
-          + ". Para ver los de Google Maps agrega tu API key en config.js.";
+          + (copia ? ` (copia guardada del ${esc(copia)}${MODO_DEMO ? "; el servidor en vivo no respondió" : ""})` : "")
+          + (MODO_DEMO ? ". Para ver los de Google Maps agrega tu API key en config.js." : ".");
         corta = copia ? "OpenStreetMap (copia)" : "OpenStreetMap";
       } catch (e) {
         console.error(e);
@@ -1762,7 +1774,7 @@
   function iniciar() {
     estado.aliados = cargarAliados();
     estado.todos = estado.aliados.slice();
-    $("#heroAliados").textContent = estado.aliados.length;
+    $("#heroAliados").textContent = estado.aliados.length; $("#heroAliadosFila").classList.toggle("d-none", !estado.aliados.length);
     restaurarSesion();
     eventos();
     ajustarAltoNav();

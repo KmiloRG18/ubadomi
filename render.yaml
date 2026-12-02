@@ -1,0 +1,30 @@
+# Despliegue de UbaDomi en Render (https://render.com)
+# En Render: New → Blueprint → elegir este repositorio. Render lee este archivo y crea el servicio.
+services:
+  - type: web
+    name: ubadomi
+    runtime: node
+    plan: starter            # los discos persistentes no están disponibles en el plan gratis
+    region: virginia         # la más cercana a Colombia entre las de Render
+    branch: main
+    buildCommand: npm run check
+    startCommand: npm start
+    healthCheckPath: /
+    autoDeploy: true         # cada envío a GitHub (rama main) se publica solo
+    disk:
+      name: ubadomi-datos
+      mountPath: /var/data   # conversaciones, pedidos, comercios y fotos subidas
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: UBADOMI_DISCO
+        value: /var/data
+      - key: UBADOMI_DEMO
+        value: "0"           # modo real; "1" para mostrar el modo demostración
+      - key: UBADOMI_PROXY
+        value: "2"           # Render agrega su proxy a X-Forwarded-For; comprobar en /api/op/diagnostico
+      - key: UBADOMI_CLAVE
+        generateValue: true  # clave del operador aleatoria; se ve en Render → Environment

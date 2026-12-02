@@ -9,13 +9,18 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const vm = require("vm");
 
 const PUERTO = Number(process.env.PORT) || 8080;
 const RAIZ = __dirname;
-const DIR_DATOS = path.join(RAIZ, "datos");
+const PRODUCCION = process.env.NODE_ENV === "production";
+// En el hosting los datos y las fotos subidas van en un disco persistente (UBADOMI_DISCO=/var/data),
+// porque la carpeta del código se reemplaza en cada despliegue. En el computador quedan junto al código.
+const DISCO = process.env.UBADOMI_DISCO ? path.resolve(process.env.UBADOMI_DISCO) : null;
+const DIR_DATOS = DISCO ? path.join(DISCO, "datos") : path.join(RAIZ, "datos");
 const ARCH_CONV = path.join(DIR_DATOS, "conversaciones.json");
 const ARCH_CLAVE = path.join(DIR_DATOS, "clave-operador.txt");
-const DIR_FOTOS = path.join(RAIZ, "fotos"); // fotos de aliados y productos (públicas)
+const DIR_FOTOS = DISCO ? path.join(DISCO, "fotos") : path.join(RAIZ, "fotos"); // fotos de aliados y productos (públicas)
 fs.mkdirSync(DIR_FOTOS, { recursive: true });
 
 // una foto válida: subida al servidor (fotos/xxx.webp) o una URL https
@@ -51,12 +56,49 @@ const TIPOS = {
   ".webmanifest": "application/manifest+json; charset=utf-8", ".txt": "text/plain; charset=utf-8"
 };
 // archivos que nunca se sirven por la web
-const PRIVADOS = new Set(["servidor.js", "actualizar-osm.js", "package.json", "package-lock.json"]);
+const PRIVADOS = new Set(["servidor.js", "actualizar-osm.js", "package.json", "package-lock.json", "README.md", "skills-lock.json", "render.yaml", "Procfile"]);
+
+/* ---------------- Configuración compartida con el navegador ---------------- */
+// config.js y restaurantes.js son archivos del navegador; el servidor los lee con los mismos
+// datos para no confiar en los precios ni en los comercios que mande el cliente
+function leerArchivoNavegador(archivo) {
+  const caja = { window: {} };
+  try { vm.runInNewContext(fs.readFileSync(path.join(RAIZ, archivo), "utf8"), caja, { timeout: 1000 }); }
+  catch (e) { console.error(`No se pudo leer ${archivo}:`, e.message); }
+  return caja.window;
+}
+const CFG = leerArchivoNavegador("config.js").CONFIG || {};
+const ALIADOS_INICIALES = leerArchivoNavegador("restaurantes.js").RESTAURANTES_MANUALES || [];
+const ENVIO_DEFECTO = Number.isFinite(CFG.COSTO_ENVIO_DEFECTO) ? CFG.COSTO_ENVIO_DEFECTO : 2000;
+// Modo demostración: botón de pedido de prueba, controles para avanzar el pedido y comercios ficticios.
+// Se decide en config.js (MODO_DEMO) y se puede forzar con la variable UBADOMI_DEMO=0 / 1.
+const ENV_DEMO = (process.env.UBADOMI_DEMO || "").trim();
+const MODO_DEMO = ENV_DEMO ? !/^(0|false|no)$/i.test(ENV_DEMO) : CFG.MODO_DEMO !== false;
+
+// Detrás del proxy del hosting (Render, Railway…) la IP real del visitante llega en X-Forwarded-For.
+// UBADOMI_PROXY = cuántos proxies de confianza hay delante (normalmente 1). Sin la variable se usa la IP directa.
+const SALTOS_PROXY = Math.max(0, Math.min(5, Number(process.env.UBADOMI_PROXY) || 0));
+function ipDe(req) {
+  if (SALTOS_PROXY) {
+    const lista = String(req.headers["x-forwarded-for"] || "").split(",").map((s) => s.trim()).filter(Boolean);
+    // se cuenta desde la derecha: esas entradas las agregó el proxy y el visitante no las puede falsificar
+    if (lista.length >= SALTOS_PROXY) return lista[lista.length - SALTOS_PROXY];
+  }
+  return req.socket.remoteAddress || "?";
+}
 
 /* ---------------- Datos ---------------- */
 fs.mkdirSync(DIR_DATOS, { recursive: true });
 
-let CLAVE = process.env.UBADOMI_CLAVE;
+let CLAVE = (process.env.UBADOMI_CLAVE || "").trim();
+if (CLAVE && CLAVE.length < 12) {
+  console.error("\n  ⚠️  UBADOMI_CLAVE es muy corta: usa al menos 12 caracteres (letras, números y símbolos).\n");
+  if (PRODUCCION) process.exit(1);
+}
+if (!CLAVE && PRODUCCION) {
+  console.error("\n  ⚠️  En producción define la variable UBADOMI_CLAVE con la clave del operador.\n");
+  process.exit(1);
+}
 if (!CLAVE) {
   if (fs.existsSync(ARCH_CLAVE)) CLAVE = fs.readFileSync(ARCH_CLAVE, "utf8").trim();
   if (!CLAVE) { CLAVE = crypto.randomBytes(6).toString("base64url"); fs.writeFileSync(ARCH_CLAVE, CLAVE); }
@@ -94,9 +136,14 @@ function json(res, code, datos) {
   res.end(JSON.stringify(datos));
 }
 function leerCuerpo(req) {
+  // solo JSON: obliga al navegador a pedir permiso (CORS) antes de enviar desde otra página
+  if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+    req.resume();
+    return Promise.reject(Object.assign(new Error("Se esperaba JSON."), { status: 415 }));
+  }
   return new Promise((resolve, reject) => {
     let datos = "";
-    req.on("data", (c) => { datos += c; if (datos.length > 64 * 1024) { reject(new Error("Cuerpo muy grande")); req.destroy(); } });
+    req.on("data", (c) => { datos += c; if (datos.length > 64 * 1024) { reject(Object.assign(new Error("Cuerpo muy grande"), { status: 413 })); req.destroy(); } });
     req.on("end", () => { try { resolve(datos ? JSON.parse(datos) : {}); } catch (e) { reject(new Error("JSON inválido")); } });
     req.on("error", reject);
   });
@@ -157,6 +204,14 @@ const ARCH_COM = path.join(DIR_DATOS, "comercios.json");
 let comercios = null; // null = la página usa restaurantes.js
 try { comercios = JSON.parse(fs.readFileSync(ARCH_COM, "utf8")); } catch (e) { comercios = null; }
 const CATEGORIAS = ["restaurante", "rapida", "pizza", "pollo", "cafe", "panaderia", "helados", "tienda"];
+
+// Los aliados que la página muestra, con los mismos ids que les da app.js (cargarAliados)
+function aliadosVigentes() {
+  return (comercios || ALIADOS_INICIALES)
+    .filter((r) => r && r.nombre && isFinite(r.lat) && isFinite(r.lng) && r.activo !== false)
+    .map((r, i) => Object.assign({}, r, { id: r.id || "a-" + i }))
+    .filter((r) => MODO_DEMO || !r.demo);
+}
 
 function limpiarAliado(r) {
   if (!r || typeof r !== "object") return null;
@@ -274,22 +329,43 @@ function tokenOperador(req, url) {
 }
 
 /* ---------------- Límite simple de abuso ---------------- */
-const contador = new Map(); // ip -> {n, desde}
-function demasiadas(req, max) {
-  const ip = req.socket.remoteAddress || "?";
+const contador = new Map(); // "tipo|ip" -> {n, desde}
+function demasiadas(req, max, tipo = "api", ventana = 60000) {
+  const k = tipo + "|" + ipDe(req);
   const ahora = Date.now();
-  const r = contador.get(ip) || { n: 0, desde: ahora };
-  if (ahora - r.desde > 60000) { r.n = 0; r.desde = ahora; }
+  const r = contador.get(k) || { n: 0, desde: ahora };
+  if (ahora - r.desde > ventana) { r.n = 0; r.desde = ahora; }
   r.n++;
-  contador.set(ip, r);
+  contador.set(k, r);
   return r.n > max;
 }
+// intentos fallidos de clave: 8 cada 15 minutos por IP
+const fallosLogin = new Map(); // ip -> {n, desde}
+const VENTANA_LOGIN = 15 * 60000;
+function loginBloqueado(req) {
+  const r = fallosLogin.get(ipDe(req));
+  return !!(r && Date.now() - r.desde < VENTANA_LOGIN && r.n >= 8);
+}
+function anotarFalloLogin(req) {
+  const ip = ipDe(req), ahora = Date.now();
+  const r = fallosLogin.get(ip);
+  if (!r || ahora - r.desde >= VENTANA_LOGIN) fallosLogin.set(ip, { n: 1, desde: ahora });
+  else r.n++;
+}
+// limpieza periódica para que la memoria no crezca sin límite
+setInterval(() => {
+  const ahora = Date.now();
+  contador.forEach((r, k) => { if (ahora - r.desde > VENTANA_LOGIN) contador.delete(k); });
+  fallosLogin.forEach((r, k) => { if (ahora - r.desde > VENTANA_LOGIN) fallosLogin.delete(k); });
+  sesiones.forEach((v, t) => { if (v < ahora) sesiones.delete(t); });
+}, 10 * 60000).unref();
+const MAX_SSE_POR_CHAT = 6, MAX_SSE_OPERADOR = 30;
 
 /* ---------------- API del cliente ---------------- */
 async function apiCliente(req, res, url, partes) {
   // POST /api/chat  -> crea conversación
   if (partes.length === 2 && req.method === "POST") {
-    if (demasiadas(req, 10)) return json(res, 429, { error: "Demasiadas solicitudes, intenta en un minuto." });
+    if (demasiadas(req, 10, "crear")) return json(res, 429, { error: "Demasiadas solicitudes, intenta en un minuto." });
     const b = await leerCuerpo(req);
     const nombre = txt(b.nombre, 80), telefono = txt(b.telefono, 20).replace(/\D/g, "");
     if (!nombre || !/^3\d{9}$/.test(telefono)) return json(res, 400, { error: "Nombre y celular (10 dígitos) son obligatorios." });
@@ -317,8 +393,9 @@ async function apiCliente(req, res, url, partes) {
   if (req.method === "GET" && accion === "") return json(res, 200, vistaCliente(c));
 
   if (req.method === "GET" && accion === "eventos") {
-    abrirSSE(req, res);
     if (!sseClientes.has(c.id)) sseClientes.set(c.id, new Set());
+    if (sseClientes.get(c.id).size >= MAX_SSE_POR_CHAT) return json(res, 429, { error: "Tienes el chat abierto en demasiadas pestañas." });
+    abrirSSE(req, res);
     sseClientes.get(c.id).add(res);
     req.on("close", () => sseClientes.get(c.id) && sseClientes.get(c.id).delete(res));
     return;
@@ -361,14 +438,24 @@ async function apiCliente(req, res, url, partes) {
   }
   if (accion === "pedido") {
     const p = b.pedido || {};
-    const comercio = limpiarComercio(p.comercio);
     const items = limpiarItems(p.items);
     const direccion = limpiarDireccion(p.direccion) || c.direccion;
-    if (!comercio || !items.length || !direccion) return json(res, 400, { error: "El pedido necesita comercio, productos y dirección." });
+    if (!p.comercio || !items.length || !direccion) return json(res, 400, { error: "El pedido necesita comercio, productos y dirección." });
+    // el comercio, los precios y el domicilio salen del menú del servidor, no de lo que mande el navegador
+    const aliado = aliadosVigentes().find((a) => String(a.id) === String(p.comercio.id || ""));
+    if (!aliado) return json(res, 400, { error: "Este comercio ya no recibe pedidos en línea. Escríbenos por el chat y te ayudamos." });
+    const menu = new Map((Array.isArray(aliado.productos) ? aliado.productos : []).map((x) => [txt(x && x.nombre, 120), x]));
+    for (const i of items) {
+      const prod = menu.get(i.nombre);
+      if (!prod || prod.disponible === false) return json(res, 409, { error: `«${i.nombre}» ya no está disponible. Actualiza la página y revisa tu carrito.` });
+      i.precio = num(prod.precio, 0, 10_000_000) || 0;
+      i.qty = i.qty || 1;
+    }
+    const comercio = { id: String(aliado.id), nombre: txt(aliado.nombre, 120), telefono: txt(aliado.telefono, 40), direccion: txt(aliado.direccion, 160), pos: coord(aliado.lat, aliado.lng) };
     if (pedidoActivo(c.pedido)) return json(res, 409, { error: `Ya tienes el pedido #${c.pedido.id} en curso. Escríbenos por el chat si quieres agregar algo.` });
     archivarPedido(c);
-    const subtotal = items.reduce((a, i) => a + (i.precio || 0) * (i.qty || 1), 0);
-    const envio = num(p.envio, 0, 50000) || 0;
+    const subtotal = items.reduce((a, i) => a + i.precio * i.qty, 0);
+    const envio = num(Number.isFinite(aliado.costoEnvio) ? aliado.costoEnvio : ENVIO_DEFECTO, 0, 50000) || 0;
     c.direccion = direccion;
     c.pedido = {
       id: "UB-" + (1000 + Math.floor(Math.random() * 9000)),
@@ -409,11 +496,14 @@ async function apiCliente(req, res, url, partes) {
 /* ---------------- API del operador ---------------- */
 async function apiOperador(req, res, url, partes) {
   if (partes[2] === "login" && req.method === "POST") {
+    if (loginBloqueado(req)) { req.resume(); return json(res, 429, { error: "Demasiados intentos fallidos. Espera 15 minutos." }); }
     const b = await leerCuerpo(req);
     if (!iguales(txt(b.clave, 100), CLAVE)) {
+      anotarFalloLogin(req);
       await new Promise((r) => setTimeout(r, 800));
       return json(res, 401, { error: "Clave incorrecta." });
     }
+    fallosLogin.delete(ipDe(req));
     const t = id(24);
     sesiones.set(t, Date.now() + 12 * 3600e3);
     return json(res, 200, { token: t });
@@ -421,6 +511,7 @@ async function apiOperador(req, res, url, partes) {
   if (!sesionValida(tokenOperador(req, url))) return json(res, 401, { error: "Sesión vencida. Vuelve a ingresar." });
 
   if (partes[2] === "eventos") {
+    if (sseOperadores.size >= MAX_SSE_OPERADOR) return json(res, 429, { error: "Demasiados paneles abiertos." });
     abrirSSE(req, res);
     sseOperadores.add(res);
     req.on("close", () => sseOperadores.delete(res));
@@ -430,6 +521,10 @@ async function apiOperador(req, res, url, partes) {
     return json(res, 200, Object.values(convs).sort((a, b) => b.actualizado - a.actualizado).map(resumen));
   }
   if (partes[2] === "resumen" && req.method === "GET") return json(res, 200, calcularResumen());
+  // para comprobar en el hosting que la IP del visitante se lee bien (UBADOMI_PROXY)
+  if (partes[2] === "diagnostico" && req.method === "GET") {
+    return json(res, 200, { ipDetectada: ipDe(req), xForwardedFor: req.headers["x-forwarded-for"] || null, socket: req.socket.remoteAddress, proxy: SALTOS_PROXY, modoDemo: MODO_DEMO, discoPersistente: !!DISCO });
+  }
   // Subir una foto (el panel ya la reduce y la convierte a WebP antes de enviarla)
   if (partes[2] === "fotos" && req.method === "POST") {
     const MAX = 3 * 1024 * 1024;
@@ -545,15 +640,20 @@ async function apiOperador(req, res, url, partes) {
 function estatico(req, res, url) {
   let ruta = decodeURIComponent(url.pathname);
   if (ruta === "/") ruta = "/index.html";
-  const archivo = path.normalize(path.join(RAIZ, ruta));
+  let archivo = path.normalize(path.join(RAIZ, ruta));
   const rel = path.relative(RAIZ, archivo);
-  const primera = rel.split(path.sep)[0];
-  if (rel.startsWith("..") || path.isAbsolute(rel) || rel.split(path.sep).some((p) => p.startsWith(".")) ||
+  const partesRel = rel.split(path.sep);
+  const primera = partesRel[0];
+  if (rel.startsWith("..") || path.isAbsolute(rel) || partesRel.some((p) => p.startsWith(".")) ||
       primera === "datos" || primera === "node_modules" || PRIVADOS.has(rel)) {
     res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" }).end("Prohibido");
     return;
   }
+  // fotos subidas desde el panel: viven en el disco persistente (las de referencia vienen con el código)
+  if (DISCO && primera === "fotos" && partesRel.length === 2) archivo = path.join(DIR_FOTOS, partesRel[1]);
   fs.readFile(archivo, (err, datos) => {
+    // config.js lleva el modo demostración que decidió el servidor (variable UBADOMI_DEMO)
+    if (!err && rel === "config.js") datos = Buffer.concat([datos, Buffer.from(`\nwindow.CONFIG.MODO_DEMO = ${MODO_DEMO};\n`)]);
     if (err) {
       fs.readFile(path.join(RAIZ, "404.html"), (e2, pag) => {
         res.writeHead(404, { "Content-Type": e2 ? "text/plain; charset=utf-8" : "text/html; charset=utf-8" });
@@ -569,24 +669,45 @@ function estatico(req, res, url) {
 }
 
 /* ---------------- Servidor ---------------- */
-http.createServer(async (req, res) => {
-  const url = new URL(req.url, "http://localhost");
+const CABECERAS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), payment=(), geolocation=(self)"
+};
+
+const servidor = http.createServer(async (req, res) => {
+  for (const k in CABECERAS) res.setHeader(k, CABECERAS[k]);
+  // en el hosting: siempre HTTPS (la ubicación del navegador y la app instalable lo exigen)
+  if (SALTOS_PROXY) {
+    const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+    if (proto === "http" && req.headers.host) { res.writeHead(301, { Location: "https://" + req.headers.host + req.url }); return res.end(); }
+    if (proto === "https") res.setHeader("Strict-Transport-Security", "max-age=15552000");
+  }
+  let url;
+  try { url = new URL(req.url, "http://localhost"); } catch (e) { return json(res, 400, { error: "Dirección inválida" }); }
   const partes = url.pathname.split("/").filter(Boolean);
   try {
     if (partes[0] === "api" && partes[1] === "chat") return await apiCliente(req, res, url, partes);
     if (partes[0] === "api" && partes[1] === "op") return await apiOperador(req, res, url, partes);
     if (partes[0] === "api" && partes[1] === "comercios" && req.method === "GET") {
-      return json(res, 200, { comercios: comercios ? comercios.filter((x) => x.activo !== false) : null });
+      return json(res, 200, { comercios: comercios ? comercios.filter((x) => x.activo !== false && (MODO_DEMO || !x.demo)) : null });
     }
     if (partes[0] === "api") return json(res, 404, { error: "Ruta no encontrada" });
     if (req.method !== "GET" && req.method !== "HEAD") return json(res, 405, { error: "Método no permitido" });
     estatico(req, res, url);
   } catch (e) {
-    if (!res.headersSent) json(res, 400, { error: e.message || "Error" });
+    if (!res.headersSent) json(res, e.status || 400, { error: e.message || "Solicitud inválida" });
   }
-}).listen(PUERTO, () => {
+});
+// conexiones lentas o colgadas no ocupan el servidor para siempre (las de tiempo real se mantienen con latidos)
+servidor.headersTimeout = 20000;
+servidor.requestTimeout = 60000;
+servidor.listen(PUERTO, () => {
   console.log(`\n  UbaDomi listo en      http://localhost:${PUERTO}`);
   console.log(`  Panel del operador:   http://localhost:${PUERTO}/operador.html`);
   console.log(`  Clave del operador:   ${process.env.UBADOMI_CLAVE ? "(variable UBADOMI_CLAVE)" : CLAVE + "   (guardada en datos/clave-operador.txt)"}`);
+  console.log(`  Modo demostración:    ${MODO_DEMO ? "activado" : "desactivado"}${SALTOS_PROXY ? `   · detrás de ${SALTOS_PROXY} proxy` : ""}`);
   console.log("  Ctrl+C para detener\n");
 });

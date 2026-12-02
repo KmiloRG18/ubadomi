@@ -17,6 +17,11 @@
    ========================================================= */
 
 window.CONFIG = {
+  // Modo demostración (para la sustentación): botón «Ver pedido de demostración», controles para
+  // avanzar el pedido a mano y los comercios ficticios marcados «Demo».
+  // Al publicar se apaga con la variable UBADOMI_DEMO=0 en el hosting (no hace falta tocar esto).
+  MODO_DEMO: true,
+
   GOOGLE_MAPS_API_KEY: "",          // <- pega aquí tu API key de Google Maps
   GOOGLE_MAP_ID: "DEMO_MAP_ID",     // Map ID de Google (DEMO_MAP_ID sirve para pruebas)
 
