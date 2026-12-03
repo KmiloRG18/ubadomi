@@ -10,6 +10,9 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const vm = require("vm");
+const crearWhatsApp = require("./whatsapp");
+const crearBot = require("./bot");
+let wa = null, bot = null; // se crean más abajo, cuando todo lo que usan ya existe
 
 const PUERTO = Number(process.env.PORT) || 8080;
 const RAIZ = __dirname;
@@ -56,7 +59,7 @@ const TIPOS = {
   ".webmanifest": "application/manifest+json; charset=utf-8", ".txt": "text/plain; charset=utf-8"
 };
 // archivos que nunca se sirven por la web
-const PRIVADOS = new Set(["servidor.js", "actualizar-osm.js", "package.json", "package-lock.json", "README.md", "skills-lock.json", "render.yaml", "Procfile"]);
+const PRIVADOS = new Set(["servidor.js", "bot.js", "whatsapp.js", "actualizar-osm.js", "package.json", "package-lock.json", "README.md", "skills-lock.json", "render.yaml", "Procfile"]);
 
 /* ---------------- Configuración compartida con el navegador ---------------- */
 // config.js y restaurantes.js son archivos del navegador; el servidor los lee con los mismos
@@ -68,7 +71,18 @@ function leerArchivoNavegador(archivo) {
   return caja.window;
 }
 const CFG = leerArchivoNavegador("config.js").CONFIG || {};
-const ALIADOS_INICIALES = leerArchivoNavegador("restaurantes.js").RESTAURANTES_MANUALES || [];
+const DATOS_NAVEGADOR = leerArchivoNavegador("restaurantes.js");
+const ALIADOS_INICIALES = DATOS_NAVEGADOR.RESTAURANTES_MANUALES || [];
+const BARRIOS = DATOS_NAVEGADOR.BARRIOS_UBATE || {};
+// restaurantes del municipio sin menú (copia de OpenStreetMap), para que el asistente los conozca
+let OTROS_RESTAURANTES = [];
+try {
+  const osm = JSON.parse(fs.readFileSync(path.join(RAIZ, "restaurantes-osm.json"), "utf8"));
+  const TIPOS_OSM = { restaurant: "restaurante", fast_food: "comida rápida", cafe: "café", bakery: "panadería", ice_cream: "heladería", pub: "bar" };
+  OTROS_RESTAURANTES = (osm.elements || []).filter((e) => e.tags && e.tags.name).map((e) => ({
+    nombre: String(e.tags.name), tipo: [TIPOS_OSM[e.tags.amenity] || TIPOS_OSM[e.tags.shop] || "restaurante", e.tags.cuisine].filter(Boolean).join(", ")
+  }));
+} catch (e) { /* sin copia de OpenStreetMap */ }
 const ENVIO_DEFECTO = Number.isFinite(CFG.COSTO_ENVIO_DEFECTO) ? CFG.COSTO_ENVIO_DEFECTO : 2000;
 // Modo demostración: botón de pedido de prueba, controles para avanzar el pedido y comercios ficticios.
 // Se decide en config.js (MODO_DEMO) y se puede forzar con la variable UBADOMI_DEMO=0 / 1.
@@ -164,8 +178,9 @@ function limpiarDireccion(d) {
 function limpiarItems(items) {
   return (Array.isArray(items) ? items : []).slice(0, 40).map((i) => ({
     nombre: txt(i && i.nombre, 120),
-    qty: num(i && i.qty, 1, 99),
-    precio: num(i && i.precio, 0, 10_000_000)
+    // sin cantidad o sin precio queda null (Number(null) sería 0 y saldría «$0» al cliente)
+    qty: i && i.qty != null && i.qty !== "" ? num(i.qty, 1, 99) : null,
+    precio: i && i.precio != null && i.precio !== "" ? num(i.precio, 0, 10_000_000) : null
   })).filter((i) => i.nombre);
 }
 
@@ -184,10 +199,14 @@ function resumen(c) {
   const ult = c.mensajes[c.mensajes.length - 1];
   return {
     id: c.id, cliente: c.cliente, actualizado: c.actualizado, noLeidos: c.noLeidosOperador,
-    ultimo: ult ? { de: ult.de, texto: ult.texto.slice(0, 90), t: ult.t } : null,
+    ultimo: ult ? { de: ult.de, texto: ult.texto.slice(0, 90), t: ult.t, bot: !!ult.bot } : null,
     comercio: c.pedido ? c.pedido.comercio.nombre : c.comercioInteres ? c.comercioInteres.nombre : null,
     estado: c.pedido ? nombreEstado(c.pedido) : null,
-    activo: pedidoActivo(c.pedido)
+    activo: pedidoActivo(c.pedido),
+    canal: c.canal || "web",
+    bot: bot && bot.activo ? (c.bot && c.bot.pausado ? "pausado" : "activo") : null,
+    alerta: c.alerta ? c.alerta.texto.slice(0, 140) : null,
+    escribiendo: !!c.escribiendo
   };
 }
 // guarda el pedido actual en el historial antes de reemplazarlo
@@ -288,12 +307,246 @@ function agregarMensaje(c, de, texto, extra) {
   c.actualizado = m.t;
   if (de === "cliente") c.noLeidosOperador++;
   else c.noLeidosCliente++;
+  // si el cliente llegó por WhatsApp, todo lo que le escribimos (equipo, asistente o sistema) le llega allá
+  if (de !== "cliente" && c.canal === "whatsapp" && wa && wa.activo) {
+    wa.texto(c.wa, texto).catch((e) => anotar(c, "No se pudo enviar por WhatsApp" + (e.codigo === 131047 ? " (pasaron más de 24 h desde el último mensaje del cliente)" : "") + ": " + e.message));
+  }
   return m;
+}
+// nota interna (solo la ve el equipo)
+function anotar(c, texto) {
+  c.notas = c.notas || [];
+  c.notas.push({ texto: String(texto).slice(0, 1000), t: Date.now(), auto: true });
+  avisar(c);
+}
+// algo que el equipo debe atender: resalta la conversación en el panel y suena
+function alertaOperador(c, texto) {
+  c.alerta = { texto: String(texto).slice(0, 1000), t: Date.now() };
+  anotar(c, texto);
+}
+// «escribiendo…» del asistente, en la página del cliente y en el panel
+function escribiendo(c, activo) {
+  c.escribiendo = !!activo;
+  const set = sseClientes.get(c.id);
+  if (set) set.forEach((r) => enviarSSE(r, { tipo: "escribiendo", activo: !!activo }));
+  sseOperadores.forEach((r) => enviarSSE(r, { tipo: "actualizar", conv: resumen(c) }));
 }
 
 function textoPedido(p) {
   const lineas = p.items.map((i) => `• ${i.qty ? i.qty + "x " : ""}${i.nombre}${i.precio != null && i.qty ? " — $" + (i.precio * i.qty).toLocaleString("es-CO") : ""}`);
   return `Pedido #${p.id} en ${p.comercio.nombre}\n${lineas.join("\n")}\nDomicilio: $${p.envio.toLocaleString("es-CO")}\nTotal: $${p.total.toLocaleString("es-CO")} (efectivo)`;
+}
+
+/* ---------------- Reglas del pedido (las usan la página, el asistente y el restaurante) ---------------- */
+// Pedido a un aliado: comercio, precios y domicilio salen del menú del servidor, nunca de quien lo pide
+function crearPedidoAliado(c, { comercioId, items: itemsCrudos, direccion: dirCruda, notas, origen }) {
+  const items = limpiarItems(itemsCrudos);
+  const direccion = limpiarDireccion(dirCruda) || c.direccion;
+  if (!comercioId || !items.length || !direccion) return { status: 400, error: "El pedido necesita comercio, productos y dirección." };
+  const aliado = aliadosVigentes().find((a) => String(a.id) === String(comercioId));
+  if (!aliado) return { status: 400, error: "Este comercio ya no recibe pedidos en línea. Escríbenos por el chat y te ayudamos." };
+  const menu = new Map((Array.isArray(aliado.productos) ? aliado.productos : []).map((x) => [txt(x && x.nombre, 120), x]));
+  for (const i of items) {
+    const prod = menu.get(i.nombre);
+    if (!prod || prod.disponible === false) return { status: 409, error: `«${i.nombre}» ya no está disponible. Actualiza la página y revisa tu carrito.` };
+    i.precio = num(prod.precio, 0, 10_000_000) || 0;
+    i.qty = i.qty || 1;
+  }
+  if (pedidoActivo(c.pedido)) return { status: 409, error: `Ya tienes el pedido #${c.pedido.id} en curso. Escríbenos por el chat si quieres agregar algo.` };
+  const comercio = { id: String(aliado.id), nombre: txt(aliado.nombre, 120), telefono: txt(aliado.telefono, 40), direccion: txt(aliado.direccion, 160), pos: coord(aliado.lat, aliado.lng) };
+  archivarPedido(c);
+  const subtotal = items.reduce((a, i) => a + i.precio * i.qty, 0);
+  const envio = num(Number.isFinite(aliado.costoEnvio) ? aliado.costoEnvio : ENVIO_DEFECTO, 0, 50000) || 0;
+  c.direccion = direccion;
+  c.pedido = {
+    id: "UB-" + (1000 + Math.floor(Math.random() * 9000)),
+    comercio, items, subtotal, envio, total: subtotal + envio,
+    notas: txt(notas, 300), direccion, origen: origen || "web",
+    estadoIdx: 0, domiciliario: null, creado: Date.now(), cambios: [{ estadoIdx: 0, t: Date.now() }]
+  };
+  // el resumen del pedido queda en el chat como enviado por el cliente (auto: el asistente no lo lee como mensaje nuevo)
+  agregarMensaje(c, "cliente", textoPedido(c.pedido) + (c.pedido.notas ? `\nNotas: ${c.pedido.notas}` : ""), { pedidoId: c.pedido.id, auto: true });
+  if (origen !== "bot") agregarMensaje(c, "sistema", "Recibimos tu pedido. Ya lo estamos confirmando con el restaurante; te avisamos aquí apenas lo acepten.");
+  avisar(c);
+  notificarRestaurante(c, false);
+  return { status: 201 };
+}
+function cancelarPorCliente(c, motivo) {
+  const p = c.pedido;
+  if (!pedidoActivo(p)) return { status: 400, error: "No tienes un pedido activo." };
+  if (p.estadoIdx > 0) return { status: 409, error: "El restaurante ya aceptó tu pedido; escríbenos por el chat para ver si aún se puede cancelar." };
+  p.cancelado = { t: Date.now(), por: "cliente", motivo: txt(motivo, 200) };
+  agregarMensaje(c, "cliente", `Cancelé el pedido #${p.id}.${p.cancelado.motivo ? " Motivo: " + p.cancelado.motivo : ""}`, { auto: true });
+  agregarMensaje(c, "sistema", `Pedido #${p.id} cancelado. Si quieres, puedes hacer otro cuando gustes.`);
+  avisar(c);
+  return { status: 200 };
+}
+const FRASES_ESTADO = [
+  () => "Tu pedido quedó registrado.",
+  () => "¡El restaurante aceptó tu pedido! 🎉",
+  () => "El restaurante está preparando tu pedido 👩‍🍳",
+  () => "Tu pedido está listo y empacado.",
+  (p) => `Asignamos a ${p.domiciliario ? p.domiciliario.nombre : "un domiciliario"} para llevar tu pedido.`,
+  () => "¡Tu pedido va en camino! 🛵 Ten listo el efectivo.",
+  () => "¡Pedido entregado! Gracias por pedir con UbaDomi 💚"
+];
+function cambiarEstado(c, e) {
+  const p = c.pedido;
+  if (!p || p.cancelado || e === p.estadoIdx) return false;
+  p.estadoIdx = e;
+  p.cambios.push({ estadoIdx: e, t: Date.now() });
+  agregarMensaje(c, "sistema", `Estado: ${ESTADOS[e]} — ${FRASES_ESTADO[e](p)}`);
+  return true;
+}
+
+/* ---------------- El restaurante por WhatsApp (botones Aceptar / No disponible / Pedido listo) ---------------- */
+function mensajeParaRestaurante(c) {
+  const p = c.pedido, d = p.direccion || c.direccion || {};
+  const lineas = p.items.map((i) => `• ${i.qty ? i.qty + "x " : ""}${i.nombre}`);
+  return [
+    `🛵 Pedido UbaDomi #${p.id}`,
+    ...lineas,
+    p.notas ? `Notas: ${p.notas}` : "",
+    `Entregar en: ${d.barrio ? "Barrio " + d.barrio + " · " : ""}${d.detalle || "(por confirmar)"}`,
+    p.subtotal ? `Valor de los productos: $${p.subtotal.toLocaleString("es-CO")} (el cliente paga en efectivo)` : "",
+    "¿Lo pueden preparar?"
+  ].filter(Boolean).join("\n");
+}
+async function notificarRestaurante(c, manual) {
+  const p = c.pedido;
+  if (!wa || !wa.activo || !pedidoActivo(p) || p.estadoIdx > 0) return { status: 400, error: "No hay un pedido nuevo para enviar o WhatsApp no está configurado." };
+  const to = wa.telWa(p.comercio.telefono);
+  if (!to) {
+    if (manual) return { status: 400, error: "El restaurante no tiene un número de WhatsApp registrado." };
+    return { status: 200 };
+  }
+  try {
+    await wa.botones(to, mensajeParaRestaurante(c), [
+      { id: `ub|${c.id}|${p.id}|aceptar`, title: "✅ Aceptar pedido" },
+      { id: `ub|${c.id}|${p.id}|rechazar`, title: "❌ No disponible" }
+    ]);
+    p.restaurante = { estado: "enviado", t: Date.now() };
+    anotar(c, `Pedido #${p.id} enviado a ${p.comercio.nombre} por WhatsApp (${to}).`);
+    return { status: 200 };
+  } catch (e) {
+    p.restaurante = { estado: "error", t: Date.now() };
+    alertaOperador(c, e.codigo === 131047
+      ? `No se pudo enviar el pedido a ${p.comercio.nombre}: el restaurante debe escribir primero al WhatsApp de UbaDomi (ventana de 24 h). Llámalo o escríbele a mano.`
+      : `No se pudo enviar el pedido a ${p.comercio.nombre} por WhatsApp: ${e.message}`);
+    return { status: 502, error: "WhatsApp no aceptó el mensaje: " + e.message };
+  }
+}
+// conversación del pedido activo que el restaurante (por su número) está atendiendo
+function conversacionDeRestaurante(numero) {
+  let mejor = null;
+  for (const c of Object.values(convs)) {
+    const p = c.pedido;
+    if (pedidoActivo(p) && p.restaurante && wa.telWa(p.comercio.telefono) === numero && (!mejor || p.creado > mejor.pedido.creado)) mejor = c;
+  }
+  return mejor;
+}
+async function respuestaRestaurante(m) {
+  const [, convId, pedidoId, accion] = m.boton.id.split("|");
+  const c = convs[convId];
+  const p = c && c.pedido;
+  // solo el número del restaurante del pedido puede responder por él
+  if (!p || p.id !== pedidoId || wa.telWa(p.comercio.telefono) !== m.from) return;
+  if (!pedidoActivo(p)) return wa.texto(m.from, `El pedido #${pedidoId} ya no está activo (${nombreEstado(p)}).`).catch(() => {});
+  if (accion === "aceptar") {
+    if (p.estadoIdx !== 0) return wa.texto(m.from, `El pedido #${p.id} ya estaba aceptado.`).catch(() => {});
+    cambiarEstado(c, 1);
+    cambiarEstado(c, 2);
+    p.restaurante = { estado: "aceptado", t: Date.now() };
+    anotar(c, `${p.comercio.nombre} aceptó el pedido por WhatsApp.`);
+    wa.botones(m.from, `¡Gracias! Pedido #${p.id} en preparación. Cuando esté empacado, toca el botón y enviamos al domiciliario.`, [{ id: `ub|${c.id}|${p.id}|listo`, title: "📦 Pedido listo" }]).catch(() => {});
+  } else if (accion === "rechazar") {
+    if (p.estadoIdx !== 0) return wa.texto(m.from, `El pedido #${p.id} ya fue aceptado. Si hay un problema, escríbelo aquí y el equipo lo revisa.`).catch(() => {});
+    p.cancelado = { t: Date.now(), por: "restaurante", motivo: "El restaurante no tiene disponible el pedido" };
+    p.restaurante = { estado: "rechazado", t: Date.now() };
+    agregarMensaje(c, "sistema", `Lo sentimos: ${p.comercio.nombre} no puede atender tu pedido #${p.id} en este momento. Escríbenos y te ayudamos a pedir en otro lugar.`);
+    alertaOperador(c, `${p.comercio.nombre} rechazó el pedido #${p.id} (no disponible).`);
+    wa.texto(m.from, "Entendido, le avisamos al cliente. ¡Gracias!").catch(() => {});
+  } else if (accion === "listo") {
+    if (p.estadoIdx < 1 || p.estadoIdx >= 3) return;
+    cambiarEstado(c, 3);
+    p.restaurante = { estado: "listo", t: Date.now() };
+    alertaOperador(c, `Pedido #${p.id} listo en ${p.comercio.nombre}: asigna un domiciliario.`);
+    wa.texto(m.from, "¡Gracias! Un domiciliario de UbaDomi pasa a recogerlo.").catch(() => {});
+  }
+  avisar(c);
+}
+
+/* ---------------- El cliente por WhatsApp ---------------- */
+const pendientesWa = new Map(); // número -> { texto, t }: primer mensaje mientras autoriza datos (solo en memoria)
+const buscarConvWa = (numero) => Object.values(convs).find((c) => c.canal === "whatsapp" && c.wa === numero) || null;
+function barrioCercano(lat, lng) {
+  let mejor = "", dist = Infinity;
+  for (const [b, pos] of Object.entries(BARRIOS)) { const d = (pos[0] - lat) ** 2 + (pos[1] - lng) ** 2; if (d < dist) { dist = d; mejor = b; } }
+  return mejor;
+}
+async function entranteWhatsApp(m) {
+  wa.leido(m.id);
+  if (m.boton && m.boton.id.startsWith("ub|")) return respuestaRestaurante(m);
+  // un restaurante con un pedido abierto que escribe a mano: se le pasa al equipo
+  const cRest = !buscarConvWa(m.from) && conversacionDeRestaurante(m.from);
+  if (cRest) {
+    if (m.texto) {
+      alertaOperador(cRest, `Mensaje de ${cRest.pedido.comercio.nombre} (pedido #${cRest.pedido.id}): ${m.texto.slice(0, 600)}`);
+      wa.texto(m.from, "Recibido, se lo pasamos al equipo UbaDomi. Para el pedido usa los botones. 🙏").catch(() => {});
+    }
+    return;
+  }
+  const clave = "wa|" + m.from;
+  let c = buscarConvWa(m.from);
+  if (!c) return primerContactoWa(m);
+  if (m.boton && m.boton.id.startsWith("ley1581|")) return;
+  let texto = txt(m.texto || (m.boton && m.boton.titulo), 1000);
+  if (m.ubicacion && Number.isFinite(m.ubicacion.lat) && Number.isFinite(m.ubicacion.lng)) {
+    const pos = coord(m.ubicacion.lat, m.ubicacion.lng);
+    c.direccion = { barrio: barrioCercano(pos[0], pos[1]), detalle: (c.direccion && c.direccion.detalle) || "Ubicación compartida por WhatsApp", pos };
+    texto = "[Compartí mi ubicación por WhatsApp]";
+  }
+  if (!texto) return wa.texto(m.from, "Por ahora solo puedo leer mensajes de texto y ubicaciones. 🙏").catch(() => {});
+  if (demasiadasClave(clave, 20)) return;
+  agregarMensaje(c, "cliente", texto);
+  avisar(c);
+  if (bot && bot.activo) bot.atender(c);
+}
+function primerContactoWa(m) {
+  const respuesta = m.boton && m.boton.id;
+  if (respuesta === "ley1581|no") {
+    pendientesWa.delete(m.from);
+    return wa.texto(m.from, "Entendido: no guardamos tus datos. Si cambias de opinión, escríbenos de nuevo.").catch(() => {});
+  }
+  if (respuesta !== "ley1581|si") {
+    // todavía no autoriza: el mensaje queda solo en memoria hasta 15 minutos
+    if (m.texto) pendientesWa.set(m.from, { texto: txt(m.texto, 1000), t: Date.now() });
+    const politica = process.env.UBADOMI_URL_PUBLICA ? `\nPolítica de datos: ${process.env.UBADOMI_URL_PUBLICA.replace(/\/+$/, "")}/privacidad.html` : "";
+    return wa.botones(m.from,
+      `¡Hola${m.nombre ? " " + m.nombre.split(" ")[0] : ""}! 👋 Soy el asistente de UbaDomi, domicilios en Ubaté.\nPara atender tu pedido necesitamos tratar tu nombre, celular y dirección según la Ley 1581 de 2012 (solo para gestionar tus domicilios).${politica}\n¿Nos autorizas?`,
+      [{ id: "ley1581|si", title: "Sí, autorizo" }, { id: "ley1581|no", title: "No autorizo" }]).catch((e) => console.error("WhatsApp:", e.message));
+  }
+  if (Object.keys(convs).length > 5000) return wa.texto(m.from, "En este momento no podemos atender nuevos clientes. Intenta más tarde.").catch(() => {});
+  const c = {
+    id: id(), token: id(18), creado: Date.now(), actualizado: Date.now(),
+    canal: "whatsapp", wa: m.from,
+    cliente: { nombre: txt(m.nombre, 80) || "Cliente WhatsApp", telefono: wa.local(m.from) },
+    consentimiento: { aceptado: true, t: Date.now(), canal: "whatsapp" },
+    direccion: null, comercioInteres: null, mensajes: [], notas: [], pedido: null, historial: [],
+    noLeidosCliente: 0, noLeidosOperador: 0, bot: { pausado: false, visto: 0 }
+  };
+  convs[c.id] = c;
+  const pendiente = pendientesWa.get(m.from);
+  pendientesWa.delete(m.from);
+  if (pendiente && Date.now() - pendiente.t < 15 * 60000) {
+    agregarMensaje(c, "cliente", pendiente.texto);
+    avisar(c);
+    if (bot && bot.activo) bot.atender(c);
+    else agregarMensaje(c, "sistema", "¡Gracias! Una persona del equipo UbaDomi te responde en un momento.");
+  } else {
+    agregarMensaje(c, "sistema", "¡Gracias! Cuéntanos qué quieres pedir y de qué restaurante.");
+  }
+  avisar(c);
 }
 
 /* ---------------- Tiempo real (SSE) ---------------- */
@@ -331,7 +584,9 @@ function tokenOperador(req, url) {
 /* ---------------- Límite simple de abuso ---------------- */
 const contador = new Map(); // "tipo|ip" -> {n, desde}
 function demasiadas(req, max, tipo = "api", ventana = 60000) {
-  const k = tipo + "|" + ipDe(req);
+  return demasiadasClave(tipo + "|" + ipDe(req), max, ventana);
+}
+function demasiadasClave(k, max, ventana = 60000) {
   const ahora = Date.now();
   const r = contador.get(k) || { n: 0, desde: ahora };
   if (ahora - r.desde > ventana) { r.n = 0; r.desde = ahora; }
@@ -356,6 +611,8 @@ function anotarFalloLogin(req) {
 setInterval(() => {
   const ahora = Date.now();
   contador.forEach((r, k) => { if (ahora - r.desde > VENTANA_LOGIN) contador.delete(k); });
+  pendientesWa.forEach((p, k) => { if (ahora - p.t > 15 * 60000) pendientesWa.delete(k); });
+  vistosWa.forEach((t, k) => { if (ahora - t > 24 * 3600e3) vistosWa.delete(k); });
   fallosLogin.forEach((r, k) => { if (ahora - r.desde > VENTANA_LOGIN) fallosLogin.delete(k); });
   sesiones.forEach((v, t) => { if (v < ahora) sesiones.delete(t); });
 }, 10 * 60000).unref();
@@ -376,7 +633,7 @@ async function apiCliente(req, res, url, partes) {
       cliente: { nombre, telefono }, consentimiento: { aceptado: true, t: Date.now() },
       direccion: limpiarDireccion(b.direccion), comercioInteres: null,
       mensajes: [], notas: [], pedido: null, historial: [],
-      noLeidosCliente: 0, noLeidosOperador: 0
+      noLeidosCliente: 0, noLeidosOperador: 0, canal: "web", bot: { pausado: false, visto: 0 }
     };
     agregarMensaje(c, "sistema", `¡Hola ${nombre.split(" ")[0]}! Bienvenido a UbaDomi. Cuéntanos qué quieres pedir y de qué restaurante; nosotros hablamos con el restaurante y te mantenemos al tanto aquí.`);
     c.noLeidosCliente = 0;
@@ -423,6 +680,7 @@ async function apiCliente(req, res, url, partes) {
     if (com) c.comercioInteres = com;
     const m = agregarMensaje(c, "cliente", texto, com ? { comercio: com.nombre } : null);
     avisar(c);
+    if (bot && bot.activo) bot.atender(c);
     return json(res, 201, m);
   }
   if (accion === "perfil") {
@@ -438,44 +696,13 @@ async function apiCliente(req, res, url, partes) {
   }
   if (accion === "pedido") {
     const p = b.pedido || {};
-    const items = limpiarItems(p.items);
-    const direccion = limpiarDireccion(p.direccion) || c.direccion;
-    if (!p.comercio || !items.length || !direccion) return json(res, 400, { error: "El pedido necesita comercio, productos y dirección." });
-    // el comercio, los precios y el domicilio salen del menú del servidor, no de lo que mande el navegador
-    const aliado = aliadosVigentes().find((a) => String(a.id) === String(p.comercio.id || ""));
-    if (!aliado) return json(res, 400, { error: "Este comercio ya no recibe pedidos en línea. Escríbenos por el chat y te ayudamos." });
-    const menu = new Map((Array.isArray(aliado.productos) ? aliado.productos : []).map((x) => [txt(x && x.nombre, 120), x]));
-    for (const i of items) {
-      const prod = menu.get(i.nombre);
-      if (!prod || prod.disponible === false) return json(res, 409, { error: `«${i.nombre}» ya no está disponible. Actualiza la página y revisa tu carrito.` });
-      i.precio = num(prod.precio, 0, 10_000_000) || 0;
-      i.qty = i.qty || 1;
-    }
-    const comercio = { id: String(aliado.id), nombre: txt(aliado.nombre, 120), telefono: txt(aliado.telefono, 40), direccion: txt(aliado.direccion, 160), pos: coord(aliado.lat, aliado.lng) };
-    if (pedidoActivo(c.pedido)) return json(res, 409, { error: `Ya tienes el pedido #${c.pedido.id} en curso. Escríbenos por el chat si quieres agregar algo.` });
-    archivarPedido(c);
-    const subtotal = items.reduce((a, i) => a + i.precio * i.qty, 0);
-    const envio = num(Number.isFinite(aliado.costoEnvio) ? aliado.costoEnvio : ENVIO_DEFECTO, 0, 50000) || 0;
-    c.direccion = direccion;
-    c.pedido = {
-      id: "UB-" + (1000 + Math.floor(Math.random() * 9000)),
-      comercio, items, subtotal, envio, total: subtotal + envio,
-      notas: txt(p.notas, 300), direccion,
-      estadoIdx: 0, domiciliario: null, creado: Date.now(), cambios: [{ estadoIdx: 0, t: Date.now() }]
-    };
-    agregarMensaje(c, "cliente", textoPedido(c.pedido) + (c.pedido.notas ? `\nNotas: ${c.pedido.notas}` : ""), { pedidoId: c.pedido.id });
-    agregarMensaje(c, "sistema", "Recibimos tu pedido. Ya lo estamos confirmando con el restaurante; te avisamos aquí apenas lo acepten.");
-    avisar(c);
+    const r = crearPedidoAliado(c, { comercioId: p.comercio && p.comercio.id, items: p.items, direccion: p.direccion, notas: p.notas, origen: "web" });
+    if (r.error) return json(res, r.status, { error: r.error });
     return json(res, 201, vistaCliente(c));
   }
   if (accion === "cancelar") {
-    const p = c.pedido;
-    if (!pedidoActivo(p)) return json(res, 400, { error: "No tienes un pedido activo." });
-    if (p.estadoIdx > 0) return json(res, 409, { error: "El restaurante ya aceptó tu pedido; escríbenos por el chat para ver si aún se puede cancelar." });
-    p.cancelado = { t: Date.now(), por: "cliente", motivo: txt(b.motivo, 200) };
-    agregarMensaje(c, "cliente", `Cancelé el pedido #${p.id}.${p.cancelado.motivo ? " Motivo: " + p.cancelado.motivo : ""}`);
-    agregarMensaje(c, "sistema", `Pedido #${p.id} cancelado. Si quieres, puedes hacer otro cuando gustes.`);
-    avisar(c);
+    const r = cancelarPorCliente(c, b.motivo);
+    if (r.error) return json(res, r.status, { error: r.error });
     return json(res, 200, vistaCliente(c));
   }
   if (accion === "calificar") {
@@ -523,7 +750,9 @@ async function apiOperador(req, res, url, partes) {
   if (partes[2] === "resumen" && req.method === "GET") return json(res, 200, calcularResumen());
   // para comprobar en el hosting que la IP del visitante se lee bien (UBADOMI_PROXY)
   if (partes[2] === "diagnostico" && req.method === "GET") {
-    return json(res, 200, { ipDetectada: ipDe(req), xForwardedFor: req.headers["x-forwarded-for"] || null, socket: req.socket.remoteAddress, proxy: SALTOS_PROXY, modoDemo: MODO_DEMO, discoPersistente: !!DISCO });
+    return json(res, 200, { ipDetectada: ipDe(req), xForwardedFor: req.headers["x-forwarded-for"] || null, socket: req.socket.remoteAddress, proxy: SALTOS_PROXY, modoDemo: MODO_DEMO, discoPersistente: !!DISCO,
+      bot: { activo: !!(bot && bot.activo), modelo: bot && bot.activo ? bot.modelo : null, esfuerzo: bot && bot.activo ? bot.esfuerzo : null },
+      whatsapp: { activo: !!(wa && wa.activo), version: wa ? wa.version : null } });
   }
   // Subir una foto (el panel ya la reduce y la convierte a WebP antes de enviarla)
   if (partes[2] === "fotos" && req.method === "POST") {
@@ -556,8 +785,21 @@ async function apiOperador(req, res, url, partes) {
   const accion = partes[4] || "";
 
   if (req.method === "GET" && accion === "") {
-    const { token, ...sinToken } = c;
-    return json(res, 200, sinToken);
+    // sin el token del cliente ni el hilo interno de la IA
+    const { token, ia, ...vista } = c;
+    vista.botEstado = bot && bot.activo ? (c.bot && c.bot.pausado ? "pausado" : "activo") : null;
+    vista.whatsappActivo = !!(wa && wa.activo);
+    return json(res, 200, vista);
+  }
+  // Ley 1581: borrar los datos de un cliente que lo pidió por WhatsApp, correo o llamada
+  if (req.method === "DELETE" && accion === "") {
+    if (pedidoActivo(c.pedido) && c.pedido.estadoIdx > 0) return json(res, 409, { error: "El cliente tiene un pedido en curso. Bórralo cuando termine." });
+    delete convs[c.id];
+    (sseClientes.get(c.id) || new Set()).forEach((r) => r.end());
+    sseClientes.delete(c.id);
+    sseOperadores.forEach((r) => enviarSSE(r, { tipo: "eliminada", id: c.id }));
+    guardar();
+    return json(res, 200, { ok: true });
   }
   if (req.method !== "POST") return json(res, 405, { error: "Método no permitido" });
   const b = await leerCuerpo(req);
@@ -565,13 +807,33 @@ async function apiOperador(req, res, url, partes) {
   if (accion === "mensajes") {
     const texto = txt(b.texto, 1500);
     if (!texto) return json(res, 400, { error: "Mensaje vacío." });
+    // si una persona escribe, el asistente deja de responder en esta conversación hasta que se lo devuelvan
+    if (c.bot) c.bot.pausado = true;
+    c.alerta = null;
     agregarMensaje(c, "operador", texto, { autor: txt(b.autor, 40) || "UbaDomi" });
     avisar(c);
     return json(res, 201, { ok: true });
   }
   if (accion === "leido") {
     c.noLeidosOperador = 0;
+    // la alerta se queda hasta que alguien la marque como atendida (abrir el chat no basta)
+    if (b.alerta === true) c.alerta = null;
     avisar(c);
+    return json(res, 200, { ok: true });
+  }
+  // tomar la conversación (pausar el asistente) o devolvérsela
+  if (accion === "bot") {
+    if (!bot || !bot.activo) return json(res, 400, { error: "El asistente con IA no está configurado (falta ANTHROPIC_API_KEY)." });
+    c.bot = c.bot || { pausado: false, visto: 0 };
+    c.bot.pausado = b.activo !== true;
+    anotar(c, c.bot.pausado ? "El equipo tomó la conversación: el asistente no responde." : "Conversación devuelta al asistente: responde desde el próximo mensaje del cliente.");
+    return json(res, 200, { ok: true, bot: c.bot.pausado ? "pausado" : "activo" });
+  }
+  // (re)enviar el pedido nuevo al restaurante por WhatsApp
+  if (accion === "restaurante") {
+    const r = await notificarRestaurante(c, true);
+    avisar(c);
+    if (r.error) return json(res, r.status, { error: r.error });
     return json(res, 200, { ok: true });
   }
   if (accion === "nota") {
@@ -616,24 +878,40 @@ async function apiOperador(req, res, url, partes) {
     if (b.domiciliario && txt(b.domiciliario.nombre, 60)) {
       c.pedido.domiciliario = { nombre: txt(b.domiciliario.nombre, 60), vehiculo: txt(b.domiciliario.vehiculo, 80), telefono: txt(b.domiciliario.telefono, 20) };
     }
-    if (e !== c.pedido.estadoIdx) {
-      c.pedido.estadoIdx = e;
-      c.pedido.cambios.push({ estadoIdx: e, t: Date.now() });
-      const frases = [
-        "Tu pedido quedó registrado.",
-        "¡El restaurante aceptó tu pedido! 🎉",
-        "El restaurante está preparando tu pedido 👩‍🍳",
-        "Tu pedido está listo y empacado.",
-        `Asignamos a ${c.pedido.domiciliario ? c.pedido.domiciliario.nombre : "un domiciliario"} para llevar tu pedido.`,
-        "¡Tu pedido va en camino! 🛵 Ten listo el efectivo.",
-        "¡Pedido entregado! Gracias por pedir con UbaDomi 💚"
-      ];
-      agregarMensaje(c, "sistema", `Estado: ${ESTADOS[e]} — ${frases[e]}`);
-    }
+    cambiarEstado(c, e);
+    c.alerta = null;
     avisar(c);
     return json(res, 200, { ok: true });
   }
   return json(res, 404, { error: "Ruta no encontrada" });
+}
+
+/* ---------------- Webhook de WhatsApp (Meta) ---------------- */
+const vistosWa = new Map(); // id del mensaje -> hora: Meta puede reenviar el mismo aviso
+async function webhookWhatsApp(req, res, url) {
+  if (!wa || !wa.activo) return json(res, 404, { error: "WhatsApp no está configurado." });
+  if (req.method === "GET") {
+    const reto = wa.verificar(url.searchParams);
+    if (reto == null) return json(res, 403, { error: "Token de verificación incorrecto." });
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end(String(reto).slice(0, 200));
+  }
+  if (req.method !== "POST") return json(res, 405, { error: "Método no permitido" });
+  const MAX = 1024 * 1024;
+  if (Number(req.headers["content-length"]) > MAX) { req.resume(); return json(res, 413, { error: "Aviso demasiado grande." }); }
+  let crudo;
+  try { crudo = await leerBinario(req, MAX); } catch (e) { return json(res, 413, { error: "Aviso demasiado grande." }); }
+  // solo se procesa lo que viene firmado por Meta con el secreto de la app
+  if (!wa.firmaValida(crudo, String(req.headers["x-hub-signature-256"] || ""))) return json(res, 401, { error: "Firma inválida." });
+  let aviso;
+  try { aviso = JSON.parse(crudo.toString("utf8")); } catch (e) { return json(res, 400, { error: "JSON inválido." }); }
+  // Meta espera un 200 rápido; los mensajes se atienden después
+  json(res, 200, { ok: true });
+  for (const m of wa.extraer(aviso)) {
+    if (m.id && vistosWa.has(m.id)) continue;
+    if (m.id) vistosWa.set(m.id, Date.now());
+    try { await entranteWhatsApp(m); } catch (e) { console.error("WhatsApp entrante:", e.message); }
+  }
 }
 
 /* ---------------- Archivos estáticos ---------------- */
@@ -689,6 +967,7 @@ const servidor = http.createServer(async (req, res) => {
   try { url = new URL(req.url, "http://localhost"); } catch (e) { return json(res, 400, { error: "Dirección inválida" }); }
   const partes = url.pathname.split("/").filter(Boolean);
   try {
+    if (partes[0] === "api" && partes[1] === "whatsapp" && partes[2] === "webhook" && partes.length === 3) return await webhookWhatsApp(req, res, url);
     if (partes[0] === "api" && partes[1] === "chat") return await apiCliente(req, res, url, partes);
     if (partes[0] === "api" && partes[1] === "op") return await apiOperador(req, res, url, partes);
     if (partes[0] === "api" && partes[1] === "comercios" && req.method === "GET") {
@@ -704,10 +983,19 @@ const servidor = http.createServer(async (req, res) => {
 // conexiones lentas o colgadas no ocupan el servidor para siempre (las de tiempo real se mantienen con latidos)
 servidor.headersTimeout = 20000;
 servidor.requestTimeout = 60000;
+
+wa = crearWhatsApp();
+bot = crearBot({
+  convs, agregarMensaje, avisar, aliadosVigentes, otrosRestaurantes: () => OTROS_RESTAURANTES,
+  crearPedidoAliado, cancelarPorCliente, nombreEstado, alertaOperador, escribiendo, BARRIOS, CFG, ENVIO_DEFECTO
+});
+
 servidor.listen(PUERTO, () => {
   console.log(`\n  UbaDomi listo en      http://localhost:${PUERTO}`);
   console.log(`  Panel del operador:   http://localhost:${PUERTO}/operador.html`);
   console.log(`  Clave del operador:   ${process.env.UBADOMI_CLAVE ? "(variable UBADOMI_CLAVE)" : CLAVE + "   (guardada en datos/clave-operador.txt)"}`);
   console.log(`  Modo demostración:    ${MODO_DEMO ? "activado" : "desactivado"}${SALTOS_PROXY ? `   · detrás de ${SALTOS_PROXY} proxy` : ""}`);
+  console.log(`  Asistente con IA:     ${bot.activo ? `activado (${bot.modelo}, esfuerzo ${bot.esfuerzo})` : "apagado (falta ANTHROPIC_API_KEY)"}`);
+  console.log(`  WhatsApp:             ${wa.activo ? `activado (webhook en /api/whatsapp/webhook, API ${wa.version})` : "apagado (faltan las variables WHATSAPP_*)"}`);
   console.log("  Ctrl+C para detener\n");
 });

@@ -26,6 +26,8 @@ npm start
 | **Mapa** | Restaurantes en el mapa, filtros, "Cerca de mí". |
 | **Seguir pedido** | Los 7 estados del pedido, ruta por calles reales, cancelar, calificar y "Mis pedidos". |
 | **Chat** | El cliente escribe a UbaDomi; puede borrar sus datos (Ley 1581). |
+| **Asistente con IA** | Responde el chat de la página y el de WhatsApp: busca restaurantes, muestra el menú, arma el pedido y lo crea cuando el cliente confirma. Si algo se sale de lo normal, pasa la conversación al equipo. |
+| **WhatsApp** | Los clientes escriben al número de UbaDomi (piden autorización de datos en el primer mensaje). Los pedidos llegan al restaurante con botones «Aceptar» / «No disponible» / «Pedido listo», que mueven el estado solos. |
 | **Panel → Chats** | Responder, crear pedidos, escribir/llamar al restaurante, cambiar estados, notas internas. |
 | **Panel → Comercios** | Crear y editar aliados y sus menús (precios, agotados, ocultar). «Publicar cambios» los muestra en la página. |
 | **Panel → Resumen** | Pedidos, ventas, ticket promedio, calificaciones y ranking por restaurante. |
@@ -40,6 +42,8 @@ npm start
 | `datos/` | Conversaciones, pedidos, aliados y clave. **Contiene datos personales: no lo compartas.** |
 | `fotos/` | Fotos de aliados y productos subidas desde el panel (públicas, en WebP). |
 | `privacidad.html`, `terminos.html` | Política de datos (Ley 1581/2012) y términos del servicio. |
+| `bot.js` | Asistente con IA (Claude): instrucciones, herramientas y conversación. |
+| `whatsapp.js` | Conexión con la API oficial de WhatsApp (Meta): envío de mensajes y verificación del webhook. |
 
 ## Fotos de los negocios
 
@@ -75,6 +79,41 @@ El archivo `render.yaml` ya trae todo configurado: plan Starter con disco de 1 G
 | `UBADOMI_DISCO` | Carpeta del disco persistente (`/var/data`): ahí quedan `datos/` y las fotos subidas. |
 | `UBADOMI_PROXY` | Cuántos proxies hay delante (Render: `2`). Sirve para limitar abusos por la IP real del visitante. |
 | `NODE_ENV` | `production` exige una clave segura para arrancar. |
+| `ANTHROPIC_API_KEY` | Enciende el asistente con IA. Sin ella el chat lo atiende solo el equipo. |
+| `UBADOMI_MODELO_IA` | Modelo del asistente. Por defecto `claude-opus-5-5`; `claude-haiku-5-5` es mucho más barato. |
+| `UBADOMI_ESFUERZO_IA` | `low` (por defecto), `medium` o `high`: cuánto razona el asistente antes de responder. |
+| `UBADOMI_BOT` | `0` apaga el asistente aunque esté la clave. |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET` | Conectan WhatsApp (las cuatro son obligatorias; ver abajo). |
+| `UBADOMI_URL_PUBLICA` | Dirección del sitio (`https://ubadomi.onrender.com`), para enlazar la política de datos en WhatsApp. |
+
+### Asistente con IA
+
+1. Crea una cuenta en https://platform.claude.com, carga saldo y crea una **API key**.
+2. En Render → **Environment** agrega `ANTHROPIC_API_KEY` con esa clave y guarda (Render vuelve a publicar).
+3. En el panel → **Resumen → Estado del servidor** debe decir «Asistente con IA activo».
+
+Cómo trabaja:
+- Precios, domicilio y pedido salen siempre del servidor; el asistente no puede inventarlos ni cambiarlos.
+- Solo crea el pedido después de un «sí» del cliente, y dentro del horario de atención.
+- En la lista del panel cada chat dice **Asistente** o **Equipo**. Si alguien del equipo escribe, el asistente se calla en ese chat; con «Devolver al asistente» vuelve a responder.
+- Si el asistente no sabe qué hacer, falla la conexión o el cliente pide una persona, el chat se marca en amarillo, suena el aviso y queda en manos del equipo.
+- Cada mensaje del asistente es una llamada a la API de Anthropic y tiene costo. `claude-haiku-5-5` cuesta una fracción de `claude-opus-5-5` (precios en la página de Anthropic).
+
+### WhatsApp con el número de prueba de Meta
+
+1. En https://developers.facebook.com → **Mis apps → Crear app** → caso de uso **WhatsApp** (conectar con clientes).
+2. En **WhatsApp → Configuración de la API** aparece el número de prueba. Copia el **Identificador del número de teléfono** (`WHATSAPP_PHONE_ID`) y genera un **token de acceso** (`WHATSAPP_TOKEN`).
+   - El token temporal dura 24 horas. Para uno permanente: Business Manager → Usuarios del sistema → crear uno con permiso `whatsapp_business_messaging` y generar su token.
+3. En el campo **Para** agrega y verifica los celulares que van a probar (máximo 5 con el número de prueba): el tuyo y el del restaurante aliado.
+4. En **Configuración de la app → Básica** copia la **Clave secreta de la app** (`WHATSAPP_APP_SECRET`).
+5. Inventa una palabra larga para `WHATSAPP_VERIFY_TOKEN`.
+6. Agrega las cuatro variables y `UBADOMI_URL_PUBLICA` en Render → **Environment** y guarda.
+7. En Meta → **WhatsApp → Configuración → Webhook**: URL `https://ubadomi.onrender.com/api/whatsapp/webhook`, el mismo token de verificación → **Verificar y guardar**. Luego suscríbete al campo **messages**.
+8. Desde un celular registrado escribe «hola» al número de prueba: debe pedirte la autorización de datos y después responder el asistente.
+
+Para que los pedidos lleguen al restaurante por WhatsApp:
+- El aliado debe tener su celular en el panel → **Comercios → Teléfono**.
+- WhatsApp solo deja escribirle a alguien que haya escrito al número de UbaDomi en las **últimas 24 horas** (si no, haría falta una plantilla aprobada por Meta). Pídele al restaurante que escriba «hola» al iniciar el turno. Si el envío falla, el panel muestra una alerta para llamarlo, y el botón «Reenviar al restaurante por WhatsApp» lo intenta de nuevo.
 
 ### Seguridad incluida
 
@@ -84,9 +123,13 @@ El archivo `render.yaml` ya trae todo configurado: plan Starter con disco de 1 G
 - Las peticiones a la API solo aceptan JSON, así que otra página no puede enviar formularios a nombre del visitante.
 - `datos/`, el código del servidor y los archivos de configuración no se sirven por la web.
 - Si usas Google Maps, restringe la API key a tu dominio en Google Cloud.
+- El webhook de WhatsApp solo acepta avisos firmados por Meta con la clave secreta de la app (`X-Hub-Signature-256`), ignora avisos repetidos y solo el número del restaurante del pedido puede aceptarlo o rechazarlo.
+- La conversación interna del asistente no se envía al navegador ni al panel.
 
 ## Pendientes conocidos
 
-- El mensaje al restaurante se envía a mano por WhatsApp (automatizarlo requiere WhatsApp Business API).
+- Con el número de prueba de Meta solo 5 celulares pueden escribir y recibir. Para atender al público hay que registrar un número propio y verificar el negocio en Meta.
+- Escribirle primero a un restaurante que no ha escrito en 24 h requiere una plantilla aprobada por Meta (aún no está).
+- Los restaurantes que no son aliados (sin menú) se siguen gestionando a mano: el asistente toma el pedido y se lo pasa al equipo.
 - Un solo usuario operador (clave compartida); no hay roles.
 - El seguimiento de la moto es simulado según el estado; no hay GPS real del domiciliario.

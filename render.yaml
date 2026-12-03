@@ -28,3 +28,17 @@ services:
         value: "2"           # Render agrega su proxy a X-Forwarded-For; comprobar en /api/op/diagnostico
       - key: UBADOMI_CLAVE
         generateValue: true  # clave del operador aleatoria; se ve en Render → Environment
+      # Asistente con IA (opcional): sin esta clave el chat lo atiende solo el equipo
+      - key: ANTHROPIC_API_KEY
+        sync: false          # se escribe a mano en Render → Environment
+      - key: UBADOMI_URL_PUBLICA
+        value: https://ubadomi.onrender.com
+      # WhatsApp (opcional): API oficial de Meta. Se activa solo si están las cuatro
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_ID
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false

@@ -164,7 +164,13 @@
       op.convs.sort((a, b) => b.actualizado - a.actualizado);
       pintarLista();
       const nuevoDelCliente = d.conv.ultimo && d.conv.ultimo.de === "cliente" && d.conv.noLeidos > (antes ? antes.noLeidos : 0);
-      if (nuevoDelCliente) {
+      // el asistente pidió ayuda, el restaurante respondió o algo falló: siempre suena
+      if (d.conv.alerta && (!antes || antes.alerta !== d.conv.alerta)) {
+        sonar();
+        aviso(`⚠️ ${d.conv.cliente.nombre}: ${d.conv.alerta}`);
+      } else if (nuevoDelCliente && d.conv.bot === "activo") {
+        // lo atiende el asistente: no hace falta interrumpir al equipo
+      } else if (nuevoDelCliente) {
         if (op.sel !== d.conv.id || document.hidden) sonar();
         if (op.sel !== d.conv.id) aviso(`💬 ${d.conv.cliente.nombre}: ${d.conv.ultimo.texto}`);
       }
@@ -195,18 +201,20 @@
       return true;
     });
     $("#listaConv").innerHTML = l.length ? l.map((c) => `
-      <li class="item-conv${c.id === op.sel ? " sel" : ""}" data-conv="${esc(c.id)}" tabindex="0">
-        <div class="avatar">${esc((c.cliente.nombre || "?").trim().charAt(0).toUpperCase())}</div>
+      <li class="item-conv${c.id === op.sel ? " sel" : ""}${c.alerta ? " con-alerta" : ""}" data-conv="${esc(c.id)}" tabindex="0">
+        <div class="avatar">${esc((c.cliente.nombre || "?").trim().charAt(0).toUpperCase())}${c.canal === "whatsapp" ? '<span class="canal-wa" title="Llegó por WhatsApp"><i class="bi bi-whatsapp"></i></span>' : ""}</div>
         <div class="flex-grow-1" style="min-width:0">
           <div class="d-flex justify-content-between gap-2">
             <span class="nombre text-truncate">${esc(c.cliente.nombre)}</span>
             <span class="hora">${c.ultimo ? horaCorta(c.ultimo.t) : ""}</span>
           </div>
           <div class="d-flex justify-content-between gap-2 align-items-center">
-            <span class="ultimo">${c.ultimo ? (c.ultimo.de === "operador" ? "Tú: " : "") + esc(c.ultimo.texto) : ""}</span>
+            ${c.escribiendo ? '<span class="escribiendo">el asistente está escribiendo…</span>' : `<span class="ultimo">${c.ultimo ? (c.ultimo.de === "operador" ? (c.ultimo.bot ? "Asistente: " : "Equipo: ") : "") + esc(c.ultimo.texto) : ""}</span>`}
             ${c.noLeidos ? `<span class="noleidos">${c.noLeidos}</span>` : ""}
           </div>
+          ${c.alerta ? `<div class="alerta-linea"><i class="bi bi-exclamation-triangle-fill"></i> ${esc(c.alerta)}</div>` : ""}
           <div class="d-flex gap-1 mt-1 flex-wrap">
+            ${c.bot === "activo" ? '<span class="chip-estado bot"><i class="bi bi-robot"></i> Asistente</span>' : c.bot === "pausado" ? '<span class="chip-estado equipo"><i class="bi bi-person-fill"></i> Equipo</span>' : ""}
             ${c.estado ? `<span class="chip-estado${c.activo ? " activo" : ""}">${esc(c.estado)}</span>` : ""}
             ${c.comercio ? `<span class="chip-estado"><i class="bi bi-shop"></i> ${esc(c.comercio)}</span>` : ""}
           </div>
@@ -246,7 +254,18 @@
   function pintarChat(alFondo) {
     const c = op.conv;
     $("#chatNombreCliente").textContent = c.cliente.nombre;
-    $("#chatSubCliente").textContent = `${c.cliente.telefono} · cliente desde ${new Date(c.creado).toLocaleDateString("es-CO")}`;
+    $("#chatSubCliente").textContent = `${c.cliente.telefono} · ${c.canal === "whatsapp" ? "por WhatsApp" : "por la página"} · cliente desde ${new Date(c.creado).toLocaleDateString("es-CO")}`;
+    // alerta pendiente (el asistente pidió ayuda, el restaurante escribió, falló un envío…)
+    $("#alertaOp").classList.toggle("d-none", !c.alerta);
+    $("#alertaOp").innerHTML = c.alerta ? `<i class="bi bi-exclamation-triangle-fill"></i><span class="txt">${esc(c.alerta.texto)}</span><button type="button" class="btn-close btn-sm" data-cerrar-alerta aria-label="Marcar como atendida"></button>` : "";
+    // quién atiende: el asistente o una persona
+    $("#barraBot").classList.toggle("d-none", !c.botEstado);
+    $("#barraBot").classList.toggle("equipo", c.botEstado === "pausado");
+    $("#barraBot").innerHTML = c.botEstado === "activo"
+      ? `<i class="bi bi-robot"></i><span class="txt">${c.escribiendo ? "El asistente está escribiendo…" : "El asistente con IA atiende esta conversación."}</span><button type="button" class="btn btn-sm btn-outline-secondary" data-bot="0"><i class="bi bi-person-raised-hand"></i> Tomar conversación</button>`
+      : c.botEstado === "pausado"
+        ? `<i class="bi bi-person-fill"></i><span class="txt">La atiende el equipo; el asistente no responde.</span><button type="button" class="btn btn-sm btn-outline-secondary" data-bot="1"><i class="bi bi-robot"></i> Devolver al asistente</button>`
+        : "";
     const cont = $("#mensajesOp");
     const abajo = alFondo || cont.scrollHeight - cont.scrollTop - cont.clientHeight < 80;
     let dia = "";
@@ -258,7 +277,7 @@
       const d = f.toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long" });
       const sep = d !== dia ? `<div class="dia">${esc(d)}</div>` : "";
       dia = d;
-      const autor = m.de === "operador" ? `<span class="autor">${esc(m.autor || "UbaDomi")}</span>` : "";
+      const autor = m.de === "operador" ? `<span class="autor">${m.bot ? '<i class="bi bi-robot"></i>' : ""}${esc(m.autor || "UbaDomi")}</span>` : "";
       const etiqueta = m.comercio ? `<span class="etiqueta"><i class="bi bi-shop"></i> ${esc(m.comercio)}</span>\n` : "";
       return sep + `<div class="bur ${esc(m.de)}${m.pedidoId && m.de === "cliente" ? " pedido" : ""}${ya && i >= ya ? " nueva" : ""}">${autor}${etiqueta}${esc(m.texto)}<span class="hora">${f.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" })}</span></div>`;
     }).join("");
@@ -328,11 +347,13 @@
       <div class="dato"><strong>${esc(c.cliente.nombre)}</strong></div>
       <div class="dato"><span class="k">Celular:</span> ${esc(c.cliente.telefono)}</div>
       <div class="dato"><span class="k">Dirección:</span> ${dir ? esc((dir.barrio ? "Barrio " + dir.barrio + " · " : "") + dir.detalle) : '<em class="text-warning-emphasis">no la ha marcado</em>'}</div>
-      <div class="dato small text-muted">Autorizó datos (Ley 1581): ${c.consentimiento ? new Date(c.consentimiento.t).toLocaleString("es-CO") : "—"}</div>
+      <div class="dato small text-muted">Autorizó datos (Ley 1581): ${c.consentimiento ? new Date(c.consentimiento.t).toLocaleString("es-CO") + (c.consentimiento.canal === "whatsapp" ? " por WhatsApp" : "") : "—"}</div>
+      ${c.canal === "whatsapp" ? '<div class="dato small"><i class="bi bi-whatsapp text-success"></i> Escribió al WhatsApp de UbaDomi: lo que respondas aquí le llega por WhatsApp.</div>' : ""}
       <div class="acciones-op">
         ${wa ? `<a class="btn btn-wa" href="https://wa.me/${wa}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> WhatsApp</a>` : ""}
         ${tel ? `<a class="btn btn-outline-secondary" href="${tel}"><i class="bi bi-telephone-fill"></i> Llamar</a>` : ""}
         ${dir ? `<a class="btn btn-outline-secondary" href="${linkMapa(dir.pos, dir.detalle)}" target="_blank" rel="noopener"><i class="bi bi-geo-alt"></i> Ver dirección</a>` : ""}
+        <button type="button" class="btn btn-outline-danger" data-borrar-cliente title="Si el cliente pide borrar sus datos (Ley 1581)"><i class="bi bi-trash3"></i> Borrar datos</button>
       </div>`;
 
     // Restaurante
@@ -340,10 +361,23 @@
     if (com) {
       const waR = numeroWhatsApp(com.telefono), telR = linkTel(com.telefono);
       const msj = mensajeRestaurante();
+      // el pedido nuevo se le manda al restaurante desde el WhatsApp de UbaDomi, con botones para aceptar
+      const pNuevo = p && !p.cancelado && p.estadoIdx === 0;
+      const r = p && p.restaurante;
+      const ESTADO_REST = {
+        enviado: ["", "Enviado por WhatsApp: esperando que el restaurante lo acepte."],
+        aceptado: ["ok", "El restaurante aceptó por WhatsApp."],
+        listo: ["ok", "El restaurante avisó que está listo."],
+        rechazado: ["mal", "El restaurante respondió «No disponible»."],
+        error: ["mal", "No se pudo enviar por WhatsApp (mira las notas)."]
+      };
+      const er = r && ESTADO_REST[r.estado];
       $("#detComercio").innerHTML = `
         <div class="dato"><strong>${esc(com.nombre)}</strong>${!p ? ' <span class="chip-estado">interés del cliente</span>' : ""}</div>
         <div class="dato"><span class="k">Teléfono:</span> ${com.telefono ? esc(com.telefono) : '<em class="text-muted">sin teléfono registrado — búscalo en Google Maps</em>'}</div>
         ${com.direccion ? `<div class="dato"><span class="k">Dirección:</span> ${esc(com.direccion)}</div>` : ""}
+        ${er ? `<div class="estado-rest ${er[0]}"><i class="bi bi-whatsapp"></i> ${er[1]} <span class="text-muted">${horaCorta(r.t)}</span></div>` : ""}
+        ${c.whatsappActivo && pNuevo && waR ? `<button type="button" class="btn btn-sm btn-wa mb-2" data-enviar-restaurante><i class="bi bi-send-fill"></i> ${r ? "Reenviar" : "Enviar"} al restaurante por WhatsApp</button>` : ""}
         <div class="acciones-op">
           ${waR ? `<a class="btn btn-wa" href="https://wa.me/${waR}?text=${encodeURIComponent(msj)}" target="_blank" rel="noopener"><i class="bi bi-whatsapp"></i> Pedir por WhatsApp</a>` : ""}
           ${telR ? `<a class="btn btn-outline-secondary" href="${telR}"><i class="bi bi-telephone-fill"></i> Llamar</a>` : ""}
@@ -364,7 +398,7 @@
       const cal = p.calificacion;
       $("#detPedido").innerHTML = `
         <div class="dato"><strong>#${esc(p.id)}</strong> · ${esc(p.comercio.nombre)} <span class="chip-estado${activo ? " activo" : ""}">${p.cancelado ? "Cancelado" : esc(ESTADOS[p.estadoIdx])}</span></div>
-        ${p.cancelado ? `<div class="dato text-danger small">Cancelado por ${p.cancelado.por === "cliente" ? "el cliente" : "UbaDomi"}${p.cancelado.motivo ? ": " + esc(p.cancelado.motivo) : ""}</div>` : ""}
+        ${p.cancelado ? `<div class="dato text-danger small">Cancelado por ${p.cancelado.por === "cliente" ? "el cliente" : p.cancelado.por === "restaurante" ? "el restaurante" : "UbaDomi"}${p.cancelado.motivo ? ": " + esc(p.cancelado.motivo) : ""}</div>` : ""}
         ${cal ? `<div class="dato"><span class="text-warning">${"★".repeat(cal.estrellas)}${"☆".repeat(5 - cal.estrellas)}</span>${cal.comentario ? ` <em class="small">«${esc(cal.comentario)}»</em>` : ""}</div>` : ""}
         <ul class="list-unstyled mb-1">${p.items.map((i) => `<li class="item-pedido">${i.qty ? i.qty + "x " : ""}${esc(i.nombre)}${i.qty && i.precio != null ? " · " + formatCOP(i.precio * i.qty) : ""}</li>`).join("")}</ul>
         <div class="dato"><span class="k">Subtotal:</span> ${formatCOP(p.subtotal)} · <span class="k">Domicilio:</span> ${formatCOP(p.envio)}</div>
@@ -443,10 +477,16 @@
     const previo = comercioActual();
     const base = conocido || (previo && sinTildes(previo.nombre) === sinTildes(nombre) ? { id: previo.id, nombre, lat: previo.pos && previo.pos[0], lng: previo.pos && previo.pos[1], direccion: previo.direccion } : { nombre });
     const comercio = Object.assign({}, base, { nombre, telefono: $("#pComercioTel").value.trim() || (base && base.telefono) || "" });
+    const subtotal = Number($("#pSubtotal").value);
+    if (!(subtotal > 0)) {
+      $("#errorPedido").textContent = "Escribe el subtotal (lo que cuestan los productos) o el precio de cada uno, ej: 1 x pastel = 40000. El cliente paga en efectivo y debe saber el total.";
+      $("#pSubtotal").focus();
+      return;
+    }
     const cuerpo = {
       comercio,
       items: parsearItems($("#pItems").value),
-      subtotal: Number($("#pSubtotal").value),
+      subtotal,
       envio: Number($("#pEnvio").value),
       notas: $("#pNotas").value.trim(),
       editar: op.modoEditar
@@ -694,7 +734,31 @@
   function refrescarResumenPronto() { clearTimeout(timerResumen); timerResumen = setTimeout(cargarResumen, 1200); }
 
   async function cargarResumen() {
-    try { pintarResumen(await api("GET", "/resumen")); } catch (e) { aviso(e.message); }
+    try { pintarResumen(await api("GET", "/resumen")); } catch (e) { aviso(e.message); return; }
+    try { pintarDiagnostico(await api("GET", "/diagnostico")); } catch (e) { /* el resumen ya se mostró */ }
+  }
+
+  // Estado del servidor: disco, modo demo e IP detectada (para revisar la publicación)
+  function pintarDiagnostico(d) {
+    const fila = (ok, html) => `<div class="dato"><i class="bi ${ok ? "bi-check-circle-fill text-success" : "bi-exclamation-triangle-fill text-warning"} me-1"></i>${html}</div>`;
+    $("#resumenCont").insertAdjacentHTML("beforeend", `
+      <div class="caja mt-3">
+        <h6>Estado del servidor</h6>
+        ${fila(d.discoPersistente, d.discoPersistente
+          ? "Disco persistente: pedidos, chats, comercios y fotos se conservan al reiniciar o publicar."
+          : "Sin disco persistente: los datos están en la carpeta <code>datos/</code> del proyecto. En el hosting configura <code>UBADOMI_DISCO</code>.")}
+        ${fila(!d.modoDemo, d.modoDemo
+          ? "Modo demostración activado: se ven comercios ficticios y controles de prueba (<code>UBADOMI_DEMO=0</code> lo apaga)."
+          : "Modo real: sin comercios ficticios ni controles de prueba.")}
+        ${fila(d.bot && d.bot.activo, d.bot && d.bot.activo
+          ? `Asistente con IA activo: <code>${esc(d.bot.modelo)}</code>, esfuerzo ${esc(d.bot.esfuerzo)}. Responde solo en las conversaciones que no ha tomado el equipo.`
+          : "Asistente con IA apagado: define <code>ANTHROPIC_API_KEY</code> para encenderlo.")}
+        ${fila(d.whatsapp && d.whatsapp.activo, d.whatsapp && d.whatsapp.activo
+          ? `WhatsApp conectado (API ${esc(d.whatsapp.version)}): los clientes pueden escribir al número de UbaDomi y los pedidos se envían a los restaurantes con botones.`
+          : "WhatsApp sin conectar: faltan las variables <code>WHATSAPP_*</code> (ver README).")}
+        ${fila(true, `Tu IP según el servidor: <strong>${esc(d.ipDetectada)}</strong> · <a href="https://ifconfig.me" target="_blank" rel="noopener">compárala con tu IP real</a>`)}
+        <div class="dato small text-muted">Proxies: ${esc(d.proxy)} · X-Forwarded-For: ${esc(d.xForwardedFor || "—")}</div>
+      </div>`);
   }
 
   function pintarResumen(r) {
@@ -801,7 +865,33 @@
       cambiarEstado(op.conv.pedido.estadoIdx, true);
     });
     $("#formNota").addEventListener("submit", agregarNota);
-    $("#detalle").addEventListener("click", (e) => { if (e.target.closest("[data-copiar-restaurante]")) copiar(mensajeRestaurante()); });
+    $("#detalle").addEventListener("click", (e) => {
+      if (e.target.closest("[data-copiar-restaurante]")) copiar(mensajeRestaurante());
+      if (e.target.closest("[data-borrar-cliente]") && op.sel && op.conv) {
+        if (!confirm(`¿Borrar la conversación, la dirección y los pedidos de ${op.conv.cliente.nombre}? No se puede deshacer.`)) return;
+        api("DELETE", `/conversaciones/${encodeURIComponent(op.sel)}`).then(() => aviso("Datos del cliente borrados.")).catch((er) => aviso(er.message));
+        return;
+      }
+      const env = e.target.closest("[data-enviar-restaurante]");
+      if (env && op.sel) {
+        env.disabled = true;
+        api("POST", `/conversaciones/${encodeURIComponent(op.sel)}/restaurante`, {})
+          .then(() => aviso("Pedido enviado al restaurante por WhatsApp."))
+          .catch((er) => { aviso(er.message); env.disabled = false; });
+      }
+    });
+    // tomar la conversación o devolverla al asistente; marcar la alerta como atendida
+    $("#chatOp").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-bot]");
+      if (b && op.sel) {
+        b.disabled = true;
+        api("POST", `/conversaciones/${encodeURIComponent(op.sel)}/bot`, { activo: b.dataset.bot === "1" })
+          .then(() => cargarConv(op.sel)).catch((er) => { aviso(er.message); b.disabled = false; });
+      }
+      if (e.target.closest("[data-cerrar-alerta]") && op.sel) {
+        api("POST", `/conversaciones/${encodeURIComponent(op.sel)}/leido`, { alerta: true }).then(() => cargarConv(op.sel)).catch((er) => aviso(er.message));
+      }
+    });
 
     $("#btnCancelarPedidoOp").addEventListener("click", cancelarPedidoOp);
 

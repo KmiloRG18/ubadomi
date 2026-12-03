@@ -1385,7 +1385,12 @@
   function conectarChat() {
     if (!chat.id || chat.es || !window.EventSource) return;
     chat.es = new EventSource(`/api/chat/${encodeURIComponent(chat.id)}/eventos?token=${encodeURIComponent(chat.token)}`);
-    chat.es.onmessage = () => refrescarChat();
+    chat.es.onmessage = (ev) => {
+      let d = null;
+      try { d = JSON.parse(ev.data); } catch (e) { /* aviso sin datos */ }
+      if (d && d.tipo === "escribiendo") { pintarEscribiendo(!!d.activo); return; }
+      refrescarChat();
+    };
     chat.es.onopen = () => {
       const h = estadoHorario();
       $("#chatConexion").textContent = h ? h.chat : "En línea · te respondemos en minutos";
@@ -1441,7 +1446,28 @@
       return sep + `<div class="burbuja ${esc(m.de)}${m.pedidoId ? " pedido" : ""}${nueva}">${autor}${etiqueta}${esc(m.texto)}<span class="hora">${hora}</span></div>`;
     }).join("");
     chat.vistos = chat.conv.mensajes.length;
+    pintarEscribiendo(chat.escribiendo);
     if (estabaAbajo || chat.forzarAbajo) { cont.scrollTop = cont.scrollHeight; chat.forzarAbajo = false; }
+  }
+
+  // «escribiendo…» mientras el asistente prepara la respuesta (se quita solo si no llega el aviso de fin)
+  function pintarEscribiendo(activo) {
+    chat.escribiendo = !!activo;
+    clearTimeout(chat.timerEscribiendo);
+    if (activo) chat.timerEscribiendo = setTimeout(() => pintarEscribiendo(false), 90000);
+    const cont = $("#chatMensajes");
+    let el = $("#chatEscribiendo");
+    if (!activo) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "chatEscribiendo";
+      el.className = "burbuja operador escribiendo";
+      el.setAttribute("aria-label", "El asistente está escribiendo");
+      el.innerHTML = '<span class="punto"></span><span class="punto"></span><span class="punto"></span>';
+    }
+    const abajo = cont.scrollHeight - cont.scrollTop - cont.clientHeight < 80;
+    cont.appendChild(el);
+    if (abajo) cont.scrollTop = cont.scrollHeight;
   }
 
   function pintarChipComercio() {

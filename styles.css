@@ -520,3 +520,11 @@ body.chat-abierto .chat-fab { display: none; }
 /* La vista mapa ocupa toda la pantalla: sin footer en escritorio */
 body.en-mapa #footer { display: none; }
 @media (max-width: 767.98px) { body.en-mapa #footer { display: block; } }
+
+/* «escribiendo…» del asistente */
+.burbuja.escribiendo { display: inline-flex; gap: 4px; align-items: center; padding: .7rem .85rem; }
+.burbuja.escribiendo .punto { width: 6px; height: 6px; border-radius: 50%; background: #9ca3af; animation: puntoEscribiendo 1.2s ease-in-out infinite; }
+.burbuja.escribiendo .punto:nth-child(2) { animation-delay: .15s; }
+.burbuja.escribiendo .punto:nth-child(3) { animation-delay: .3s; }
+@keyframes puntoEscribiendo { 0%, 60%, 100% { opacity: .35; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { .burbuja.escribiendo .punto { animation: none; opacity: .6; } }
