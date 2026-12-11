@@ -46,12 +46,11 @@ window.CONFIG = {
   },
 
   // Datos del responsable del tratamiento de datos (Ley 1581 de 2012).
-  // ⚠️ Completa estos datos antes de publicar la página.
   RESPONSABLE: {
-    nombre: "UbaDomi (proyecto académico)",
-    identificacion: "",              // NIT o C.C. del responsable
+    nombre: "Juan Camilo Ramírez Gavilán (UbaDomi, proyecto académico)",
+    identificacion: "C.C. 1076670787", // NIT o C.C. del responsable
     direccion: "Villa de San Diego de Ubaté, Cundinamarca",
-    correo: "",                      // correo para consultas y reclamos de datos
-    whatsapp: ""                     // WhatsApp de atención de UbaDomi, ej: "3001234567"
+    correo: "ubadomicilios@gmail.com", // correo para consultas y reclamos de datos
+    whatsapp: "3227409269"             // WhatsApp de atención de UbaDomi
   }
 };

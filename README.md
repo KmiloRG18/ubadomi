@@ -40,6 +40,7 @@ npm start
 | `restaurantes.js` | Aliados iniciales y barrios. Después de publicar desde el panel, manda `datos/comercios.json`. |
 | `restaurantes-osm.json` | Copia de respaldo de OpenStreetMap. Actualizar con `npm run actualizar-osm`. |
 | `datos/` | Conversaciones, pedidos, aliados y clave. **Contiene datos personales: no lo compartas.** |
+| `marca/` | Logo de UbaDomi: ícono de la pestaña, de la app instalable y de la barra. |
 | `fotos/` | Fotos de aliados y productos subidas desde el panel (públicas, en WebP). |
 | `privacidad.html`, `terminos.html` | Política de datos (Ley 1581/2012) y términos del servicio. |
 | `bot.js` | Asistente con IA (Claude): instrucciones, herramientas y conversación. |

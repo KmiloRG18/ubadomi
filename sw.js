@@ -1,9 +1,9 @@
 // Service worker de UbaDomi: permite instalar la página como app.
 // Estrategia "primero la red": siempre muestra lo más reciente y usa la
 // copia guardada solo si no hay conexión. La API nunca se guarda.
-const CACHE = "ubadomi-v1";
+const CACHE = "ubadomi-v2";
 const BASE = ["/", "/index.html", "/styles.css", "/app.js", "/config.js", "/restaurantes.js",
-  "/restaurantes-osm.json", "/icono.svg", "/manifest.webmanifest", "/privacidad.html", "/terminos.html", "/404.html"];
+  "/restaurantes-osm.json", "/marca/favicon-48.png", "/marca/logo-96.png", "/marca/logo-192.png", "/manifest.webmanifest", "/privacidad.html", "/terminos.html", "/404.html"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(BASE)).then(() => self.skipWaiting()));
