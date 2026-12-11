@@ -90,7 +90,10 @@
     if (r.googleUrl) return r.googleUrl;
     return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(r.nombre + " " + (CFG.MUNICIPIO || "Ubaté, Cundinamarca"));
   }
-  const linkComoLlegar = (r) => "https://www.google.com/maps/dir/?api=1&destination=" + r.lat + "," + r.lng;
+  // sin ubicación conocida, Google Maps busca el negocio por su nombre
+  const linkComoLlegar = (r) => Number.isFinite(r.lat) && Number.isFinite(r.lng)
+    ? "https://www.google.com/maps/dir/?api=1&destination=" + r.lat + "," + r.lng
+    : linkGoogle(r);
 
   const cacheSesion = {
     get(k) { try { const v = JSON.parse(sessionStorage.getItem(k) || "null"); return v && Date.now() - v.t < 3600e3 ? v.d : null; } catch (e) { return null; } },
@@ -288,6 +291,31 @@
     }).filter(Boolean);
   }
 
+  // ---- Negocios que no están en OpenStreetMap (lista de UbaDomi: restaurantes-locales.json) ----
+  // Su ubicación es aproximada; los que no tienen lat/lng salen en la lista pero no en el mapa.
+  async function cargarLocales() {
+    try {
+      const res = await fetch("restaurantes-locales.json", { cache: "no-cache" });
+      if (!res.ok) return [];
+      const datos = await res.json();
+      return (datos.lista || []).filter((r) => r && r.id && r.nombre).map((r) => {
+        const conPos = Number.isFinite(r.lat) && Number.isFinite(r.lng);
+        return {
+          id: String(r.id),
+          nombre: String(r.nombre).trim(),
+          categoria: CATEGORIAS[r.categoria] && r.categoria !== "todos" ? r.categoria : "restaurante",
+          cocina: r.cocina || "",
+          direccion: r.direccion || "",
+          telefono: "", horario: "", domicilio: null,
+          lat: conPos ? r.lat : null, lng: conPos ? r.lng : null,
+          aprox: true,
+          fuente: "local"
+        };
+      });
+    } catch (e) { return []; }
+  }
+  const tieneUbicacion = (r) => Number.isFinite(r.lat) && Number.isFinite(r.lng);
+
   // ---- Google Places (requiere API key) ----
   function categoriaGoogle(types) {
     const t = (types || []).join(" ");
@@ -404,7 +432,9 @@
   function filtrados() {
     const l = estado.todos.filter((r) => pasaFiltros(r, true));
     const porNombre = (a, b) => a.nombre.localeCompare(b.nombre, "es");
-    if (estado.orden === "cercania" && estado.yo) l.sort((a, b) => distanciaKm(estado.yo, a) - distanciaKm(estado.yo, b));
+    // los que no tienen ubicación van al final
+    const dist = (r) => (tieneUbicacion(r) ? distanciaKm(estado.yo, r) : Infinity);
+    if (estado.orden === "cercania" && estado.yo) l.sort((a, b) => dist(a) - dist(b) || porNombre(a, b));
     else if (estado.orden === "rating") l.sort((a, b) => (b.rating || 0) - (a.rating || 0) || (b.resenas || 0) - (a.resenas || 0) || porNombre(a, b));
     else l.sort(porNombre);
     if (estado.orden !== "cercania") l.sort((a, b) => (b.fuente === "aliado") - (a.fuente === "aliado"));
@@ -414,7 +444,7 @@
   function lineaMeta(r) {
     const partes = [r.cocina || CATEGORIAS[r.categoria].nombre];
     if (r.barrio) partes.push("Barrio " + r.barrio);
-    if (estado.yo) {
+    if (estado.yo && tieneUbicacion(r)) {
       const d = distanciaKm(estado.yo, r);
       partes.push(d < 1 ? Math.round(d * 1000) + " m" : d.toFixed(1) + " km");
     }
@@ -427,6 +457,9 @@
     if (r.demo) h += '<span class="mini-badge">Demo</span> ';
     if (r.rating) h += `<span class="mini-badge star">★ ${r.rating.toFixed(1)}${r.resenas ? " (" + r.resenas + ")" : ""}</span> `;
     if (r.domicilio === true && r.fuente !== "aliado") h += '<span class="mini-badge ok">🛵 Domicilio</span> ';
+    if (r.aprox) h += tieneUbicacion(r)
+      ? '<span class="mini-badge" title="Calculada con la dirección; puede no ser exacta">📍 Ubicación aproximada</span> '
+      : '<span class="mini-badge" title="Aún no tenemos su dirección exacta">📍 Ubicación por confirmar</span> ';
     if (r.horario) h += `<span class="mini-badge" title="${esc(r.horario)}">🕒 ${esc(r.horario.length > 34 ? r.horario.slice(0, 32) + "…" : r.horario)}</span>`;
     return h ? `<div class="d-flex flex-wrap gap-1">${h}</div>` : "";
   }
@@ -467,7 +500,7 @@
           </div>
         </div>
         ${insignias(r)}
-        <div class="acciones">${acciones(r)}${!enMapa ? `<button type="button" class="btn btn-outline-success btn-sm" data-ver-mapa="${esc(r.id)}"><i class="bi bi-map"></i></button>` : ""}</div>
+        <div class="acciones">${acciones(r)}${!enMapa && tieneUbicacion(r) ? `<button type="button" class="btn btn-outline-success btn-sm" data-ver-mapa="${esc(r.id)}"><i class="bi bi-map"></i></button>` : ""}</div>
       </div>`;
   }
 
@@ -527,12 +560,14 @@
     const l = filtrados();
     pintarCategorias();
     pintarCatalogo(l);
-    pintarListaMapa(l);
+    // en el mapa solo van los que tienen ubicación
+    const enMapa = l.filter(tieneUbicacion);
+    pintarListaMapa(enMapa);
     const n = l.length;
     $$(".js-contador").forEach((el) => (el.textContent = `Mostrando ${n} establecimiento${n === 1 ? "" : "s"}`));
     if (mapaPrincipal) {
-      mapaPrincipal.poner(l);
-      if (ajustarMapa) mapaPrincipal.ajustar(l);
+      mapaPrincipal.poner(enMapa);
+      if (ajustarMapa) mapaPrincipal.ajustar(enMapa);
     }
   }
 
@@ -656,7 +691,7 @@
           try { mapaPrincipal = await mapaGoogle(el); } catch (e) { console.error(e); el.innerHTML = ""; }
         }
         if (!mapaPrincipal) mapaPrincipal = mapaLeaflet(el);
-        const l = filtrados();
+        const l = filtrados().filter(tieneUbicacion);
         mapaPrincipal.poner(l);
         mapaPrincipal.ajustar(l);
         if (estado.yo) mapaPrincipal.yo(estado.yo);
@@ -1788,6 +1823,18 @@
         console.error(e);
         fuente = "No se pudieron cargar los restaurantes del municipio (" + esc(e.message) + "). Revisa tu conexión y recarga.";
         corta = "Sin conexión";
+      }
+    }
+    // + los negocios de la lista de UbaDomi que no salen ya en el mapa (mismo nombre)
+    const locales = await cargarLocales();
+    if (locales.length) {
+      const norm = (s) => sinTildes(s).replace(/[^a-z0-9]/g, "");
+      const ya = new Set(estado.externos.map((e) => norm(e.nombre)));
+      const nuevos = locales.filter((l) => !ya.has(norm(l.nombre)));
+      estado.externos = estado.externos.concat(nuevos);
+      if (nuevos.length) {
+        fuente += " Otros negocios: lista de UbaDomi (datos de directorios públicos, por confirmar; ubicación aproximada).";
+        corta = corta === "Sin conexión" ? "Lista UbaDomi" : corta + " + lista UbaDomi";
       }
     }
     estado.todos = unir(estado.aliados, estado.externos);

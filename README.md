@@ -39,6 +39,7 @@ npm start
 | `config.js` | API key de Google (opcional), horario de atención, **datos del responsable de datos personales** (completar antes de publicar). |
 | `restaurantes.js` | Aliados iniciales y barrios. Después de publicar desde el panel, manda `datos/comercios.json`. |
 | `restaurantes-osm.json` | Copia de respaldo de OpenStreetMap. Actualizar con `npm run actualizar-osm`. |
+| `restaurantes-locales.json` | Negocios de Ubaté que no están en OpenStreetMap (lista de UbaDomi, sacada de directorios públicos). Ubicación aproximada; los que no tienen `lat`/`lng` salen en la lista pero no en el mapa. Confirmar cada dato con el negocio y borrarlo de aquí cuando se vuelva aliado. |
 | `datos/` | Conversaciones, pedidos, aliados y clave. **Contiene datos personales: no lo compartas.** |
 | `marca/` | Logo de UbaDomi: ícono de la pestaña, de la app instalable y de la barra. |
 | `fotos/` | Fotos de aliados y productos subidas desde el panel (públicas, en WebP). |

@@ -1,0 +1,26 @@
+{
+ "actualizado": "10 de diciembre de 2026",
+ "nota": "Negocios de comida de Ubaté que no están en OpenStreetMap. Nombre, tipo y dirección tomados de directorios públicos (Tripadvisor, Páginas Amarillas, Nexdu, Planeta Colombia, Sluurpy, InformaColombia). La ubicación es aproximada: se calculó con la dirección y las calles de OpenStreetMap. Sin lat/lng = ubicación por confirmar (no sale en el mapa). Confirmar los datos con cada negocio; si uno se vuelve aliado, se borra de aquí.",
+ "lista": [
+  { "id": "loc-bandido-burger", "nombre": "Bandido Burger Bar", "categoria": "rapida", "cocina": "Hamburguesas", "direccion": "Carrera 7 # 10-75, barrio Juan José Neira", "lat": 5.309855, "lng": -73.81249 },
+  { "id": "loc-makana-pizza", "nombre": "Makaná Pizza", "categoria": "pizza", "cocina": "Pizza y hamburguesas", "direccion": "Calle 6 # 8-37", "lat": 5.307484, "lng": -73.816524 },
+  { "id": "loc-santa-isabella", "nombre": "Pizza y Pastas Santa Isabella", "categoria": "pizza", "cocina": "Pizza y pasta", "direccion": "Calle 7 # 7-40", "lat": 5.307566, "lng": -73.815143 },
+  { "id": "loc-poconos-pizza", "nombre": "Pocono's Pizza", "categoria": "pizza", "cocina": "Pizza y lasaña", "direccion": "" },
+  { "id": "loc-shailoh", "nombre": "Comidas Rápidas Shailoh", "categoria": "rapida", "cocina": "Hamburguesas, perros calientes y salchipapas", "direccion": "" },
+  { "id": "loc-monte-grill", "nombre": "Monte Grill", "categoria": "pollo", "cocina": "Carnes a la parrilla", "direccion": "Carrera 10 # 6-45", "lat": 5.309724, "lng": -73.81816 },
+  { "id": "loc-ankara-steak", "nombre": "Ankara Steak", "categoria": "pollo", "cocina": "Carnes", "direccion": "Carrera 6 # 6-56, local 1", "lat": 5.306412, "lng": -73.814451 },
+  { "id": "loc-puerto-madero", "nombre": "Puerto Madero Steak House", "categoria": "pollo", "cocina": "Carnes a la parrilla", "direccion": "Vía Ubaté – Zipaquirá" },
+  { "id": "loc-el-rancho", "nombre": "El Rancho", "categoria": "pollo", "cocina": "Asadero y piqueteadero", "direccion": "Calle 13 # 5-56", "lat": 5.310532, "lng": -73.810368 },
+  { "id": "loc-las-brasas", "nombre": "Asadero Las Brasas", "categoria": "pollo", "cocina": "Asadero", "direccion": "Carrera 7 # 9-31", "lat": 5.308848, "lng": -73.813456 },
+  { "id": "loc-pollo-riko", "nombre": "Asadero Restaurante Pollo Riko", "categoria": "pollo", "cocina": "Pollo asado y broaster", "direccion": "Calle 10 # 4-56", "lat": 5.308309, "lng": -73.811651 },
+  { "id": "loc-lacava", "nombre": "LaCava Cocina Artesanal", "categoria": "restaurante", "cocina": "Cocina artesanal", "direccion": "Calle 11 # 5-08", "lat": 5.309445, "lng": -73.811453 },
+  { "id": "loc-la-rueca", "nombre": "La Rueca Restaurante", "categoria": "restaurante", "cocina": "", "direccion": "Calle 6, frente a la Basílica", "lat": 5.30662, "lng": -73.815323 },
+  { "id": "loc-plaza-mercado", "nombre": "Plaza de Mercado de Ubaté", "categoria": "restaurante", "cocina": "Comida típica: gallina sudada", "direccion": "Plaza de mercado", "lat": 5.313313, "lng": -73.808456 },
+  { "id": "loc-portal-san-diego", "nombre": "Restaurante Portal de San Diego", "categoria": "restaurante", "cocina": "", "direccion": "" },
+  { "id": "loc-mucha-traga", "nombre": "Mucha Traga Restaurante", "categoria": "restaurante", "cocina": "", "direccion": "" },
+  { "id": "loc-cocina-abuelo", "nombre": "La Cocina del Abuelo", "categoria": "restaurante", "cocina": "", "direccion": "" },
+  { "id": "loc-villa-juliana", "nombre": "Villa Juliana Artesanal", "categoria": "restaurante", "cocina": "", "direccion": "" },
+  { "id": "loc-mario-paisa", "nombre": "Mario Paisa", "categoria": "restaurante", "cocina": "", "direccion": "" },
+  { "id": "loc-mundo-tamal", "nombre": "Mundo Tamal", "categoria": "restaurante", "cocina": "Tamales", "direccion": "Vereda Juan Juan (zona rural)" }
+ ]
+}

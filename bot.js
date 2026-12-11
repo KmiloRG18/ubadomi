@@ -138,7 +138,7 @@ Cómo trabajas:
       const q = sinTildes(texto).trim();
       const coincide = (...campos) => !q || q.split(/\s+/).every((w) => sinTildes(campos.join(" ")).includes(w));
       const aliados = ctx.aliadosVigentes().filter((a) => coincide(a.nombre, a.cocina, a.categoria, a.descripcion, a.barrio)).slice(0, 15).map(resumenAliado);
-      const otros = ctx.otrosRestaurantes().filter((o) => coincide(o.nombre, o.tipo)).slice(0, 12).map((o) => ({ nombre: o.nombre, tipo: o.tipo, pedido_en_linea: false }));
+      const otros = ctx.otrosRestaurantes().filter((o) => coincide(o.nombre, o.tipo)).slice(0, 40).map((o) => ({ nombre: o.nombre, tipo: o.tipo, pedido_en_linea: false }));
       return { aliados, otros, nota: aliados.length || otros.length ? "" : "No encontré coincidencias; prueba con otra palabra o pregunta al cliente." };
     },
     ver_menu(c, { comercio_id }) {

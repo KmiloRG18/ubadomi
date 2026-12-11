@@ -83,6 +83,17 @@ try {
     nombre: String(e.tags.name), tipo: [TIPOS_OSM[e.tags.amenity] || TIPOS_OSM[e.tags.shop] || "restaurante", e.tags.cuisine].filter(Boolean).join(", ")
   }));
 } catch (e) { /* sin copia de OpenStreetMap */ }
+// + los negocios de la lista de UbaDomi (restaurantes-locales.json) que no estén ya
+try {
+  const locales = JSON.parse(fs.readFileSync(path.join(RAIZ, "restaurantes-locales.json"), "utf8"));
+  const TIPOS_LOC = { restaurante: "restaurante", rapida: "comida rápida", pizza: "pizzería", pollo: "asadero / carnes", cafe: "café", panaderia: "panadería", helados: "heladería", tienda: "tienda" };
+  const norm = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const ya = new Set(OTROS_RESTAURANTES.map((o) => norm(o.nombre)));
+  for (const r of locales.lista || []) {
+    if (!r || !r.nombre || ya.has(norm(r.nombre))) continue;
+    OTROS_RESTAURANTES.push({ nombre: String(r.nombre), tipo: [TIPOS_LOC[r.categoria] || "restaurante", r.cocina].filter(Boolean).join(", ") });
+  }
+} catch (e) { /* sin lista local */ }
 const ENVIO_DEFECTO = Number.isFinite(CFG.COSTO_ENVIO_DEFECTO) ? CFG.COSTO_ENVIO_DEFECTO : 2000;
 // Modo demostración: botón de pedido de prueba, controles para avanzar el pedido y comercios ficticios.
 // Se decide en config.js (MODO_DEMO) y se puede forzar con la variable UBADOMI_DEMO=0 / 1.
@@ -138,6 +149,8 @@ const id = (n = 9) => crypto.randomBytes(n).toString("base64url");
 const txt = (v, max) => String(v == null ? "" : v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, max);
 const num = (v, min, max) => { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null; };
 const coord = (lat, lng) => {
+  // null o vacío = sin ubicación (Number(null) daría 0, un punto en el océano)
+  if (lat == null || lng == null || lat === "" || lng === "") return null;
   const a = num(lat, -90, 90), b = num(lng, -180, 180);
   return a != null && b != null ? [a, b] : null;
 };
