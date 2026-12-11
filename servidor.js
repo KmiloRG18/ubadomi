@@ -409,6 +409,8 @@ function cambiarEstado(c, e) {
   p.estadoIdx = e;
   p.cambios.push({ estadoIdx: e, t: Date.now() });
   agregarMensaje(c, "sistema", `Estado: ${ESTADOS[e]} — ${FRASES_ESTADO[e](p)}`);
+  // pedido listo: buscar domiciliario · pedido entregado: su domiciliario queda libre
+  if (e === 3 || e === 6) programarReparto();
   return true;
 }
 
@@ -481,12 +483,154 @@ async function respuestaRestaurante(m) {
     wa.texto(m.from, "Entendido, le avisamos al cliente. ¡Gracias!").catch(() => {});
   } else if (accion === "listo") {
     if (p.estadoIdx < 1 || p.estadoIdx >= 3) return;
-    cambiarEstado(c, 3);
+    cambiarEstado(c, 3); // el reparto automático busca domiciliario (o avisa al equipo si no hay)
     p.restaurante = { estado: "listo", t: Date.now() };
-    alertaOperador(c, `Pedido #${p.id} listo en ${p.comercio.nombre}: asigna un domiciliario.`);
+    anotar(c, `${p.comercio.nombre} avisó que el pedido #${p.id} está listo.`);
     wa.texto(m.from, "¡Gracias! Un domiciliario de UbaDomi pasa a recogerlo.").catch(() => {});
   }
   avisar(c);
+}
+
+/* ---------------- Domiciliarios: asignación automática ---------------- */
+// Cuando un pedido queda «Listo» se asigna solo al domiciliario en turno que lleva más tiempo libre.
+// Si todos están ocupados, el pedido espera y se asigna apenas uno se libere (pedido entregado o cancelado).
+const ARCH_DOM = path.join(DIR_DATOS, "domiciliarios.json");
+let domiciliarios = [];
+try { domiciliarios = JSON.parse(fs.readFileSync(ARCH_DOM, "utf8")); if (!Array.isArray(domiciliarios)) domiciliarios = []; } catch (e) { domiciliarios = []; }
+function guardarDomiciliarios() {
+  fs.writeFile(ARCH_DOM, JSON.stringify(domiciliarios, null, 1), (e) => e && console.error("No se pudo guardar domiciliarios:", e.message));
+}
+function limpiarDomiciliario(d, previo) {
+  if (!d || typeof d !== "object") return null;
+  const nombre = txt(d.nombre, 60);
+  if (!nombre) return null;
+  return {
+    id: txt(d.id, 40) || "d-" + id(6), nombre,
+    telefono: txt(d.telefono, 20).replace(/[^\d+ ]/g, ""), vehiculo: txt(d.vehiculo, 80),
+    enTurno: d.enTurno === true,
+    ultimo: previo && previo.ultimo ? previo.ultimo : 0 // última vez que se le asignó un pedido (para rotar)
+  };
+}
+const normNombre = (s) => sinTildesSrv(s).replace(/[^a-z0-9]/g, "");
+function sinTildesSrv(s) { return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
+// el domiciliario de la lista que corresponde a lo que escribió el operador (por nombre o celular)
+function domiciliarioDeLista(d) {
+  if (!d) return null;
+  if (d.id) { const x = domiciliarios.find((r) => r.id === d.id); if (x) return x; }
+  const tel = String(d.telefono || "").replace(/\D/g, "").slice(-10);
+  return domiciliarios.find((r) => (tel && String(r.telefono).replace(/\D/g, "").slice(-10) === tel) || normNombre(r.nombre) === normNombre(d.nombre)) || null;
+}
+// id del domiciliario -> conversación del pedido que está llevando
+function ocupados() {
+  const m = new Map();
+  for (const c of Object.values(convs)) {
+    const p = c.pedido;
+    if (pedidoActivo(p) && p.domiciliario && p.estadoIdx >= 3) {
+      const d = domiciliarioDeLista(p.domiciliario);
+      if (d) m.set(d.id, c);
+    }
+  }
+  return m;
+}
+function estadoDomiciliarios() {
+  const oc = ocupados();
+  return domiciliarios.map((d) => {
+    const c = oc.get(d.id);
+    return Object.assign({}, d, {
+      estado: c ? "ocupado" : d.enTurno ? "libre" : "fuera",
+      pedido: c ? { id: c.pedido.id, conv: c.id, cliente: c.cliente.nombre, estado: nombreEstado(c.pedido) } : null
+    });
+  });
+}
+function mensajeParaDomiciliario(c) {
+  const p = c.pedido, d = p.direccion || c.direccion || {};
+  const pos = Array.isArray(d.pos) ? d.pos : null;
+  return [
+    `🛵 Pedido UbaDomi #${p.id} para ti`,
+    `Recoger en: ${p.comercio.nombre}${p.comercio.direccion ? " — " + p.comercio.direccion : ""}`,
+    ...p.items.map((i) => `• ${i.qty ? i.qty + "x " : ""}${i.nombre}`),
+    `Entregar a: ${c.cliente.nombre}${c.cliente.telefono ? " · " + c.cliente.telefono : ""}`,
+    `Dirección: ${d.barrio ? "Barrio " + d.barrio + " · " : ""}${d.detalle || "(por confirmar)"}`,
+    pos ? `Mapa: https://maps.google.com/?q=${pos[0]},${pos[1]}` : "",
+    p.notas ? `Notas: ${p.notas}` : "",
+    p.total ? `Cobrar en efectivo: $${p.total.toLocaleString("es-CO")}` : "Cobrar: el equipo te confirma el valor"
+  ].filter(Boolean).join("\n");
+}
+async function notificarDomiciliario(c) {
+  const p = c.pedido, to = wa && wa.activo && p.domiciliario && wa.telWa(p.domiciliario.telefono);
+  if (!to) return;
+  try {
+    await wa.botones(to, mensajeParaDomiciliario(c), [
+      { id: `dm|${c.id}|${p.id}|recogido`, title: "🛵 Ya lo recogí" },
+      { id: `dm|${c.id}|${p.id}|entregado`, title: "✅ Entregado" }
+    ]);
+    anotar(c, `Pedido #${p.id} enviado por WhatsApp a ${p.domiciliario.nombre}.`);
+  } catch (e) {
+    alertaOperador(c, e.codigo === 131047
+      ? `Se asignó a ${p.domiciliario.nombre}, pero no se le pudo escribir: debe escribir primero al WhatsApp de UbaDomi (ventana de 24 h). Llámalo.`
+      : `Se asignó a ${p.domiciliario.nombre}, pero WhatsApp no aceptó el mensaje: ${e.message}. Llámalo.`);
+  }
+}
+function asignarDomiciliario(c, d) {
+  const p = c.pedido;
+  p.domiciliario = { id: d.id, nombre: d.nombre, vehiculo: d.vehiculo, telefono: d.telefono, auto: true };
+  p.esperaDomiciliario = null;
+  d.ultimo = Date.now();
+  guardarDomiciliarios();
+  cambiarEstado(c, 4);
+  // la alerta de «no hay domiciliarios libres» ya no aplica
+  if (c.alerta && c.alerta.domiciliario) c.alerta = null;
+  anotar(c, `Domiciliario asignado automáticamente: ${d.nombre}${d.telefono ? " (" + d.telefono + ")" : ""}.`);
+  notificarDomiciliario(c);
+}
+// reparte los pedidos listos que esperan domiciliario, del más antiguo al más nuevo
+function repartir() {
+  const oc = ocupados();
+  const libres = domiciliarios.filter((d) => d.enTurno && !oc.has(d.id)).sort((a, b) => (a.ultimo || 0) - (b.ultimo || 0));
+  const hayEnTurno = domiciliarios.some((d) => d.enTurno);
+  const esperando = Object.values(convs)
+    .filter((c) => pedidoActivo(c.pedido) && c.pedido.estadoIdx === 3 && !c.pedido.domiciliario)
+    .sort((a, b) => (a.pedido.esperaDomiciliario || Infinity) - (b.pedido.esperaDomiciliario || Infinity) || a.pedido.creado - b.pedido.creado);
+  for (const c of esperando) {
+    const d = libres.shift();
+    if (d) { asignarDomiciliario(c, d); continue; }
+    if (!c.pedido.esperaDomiciliario) {
+      c.pedido.esperaDomiciliario = Date.now();
+      alertaOperador(c, hayEnTurno
+        ? `Pedido #${c.pedido.id} listo, pero todos los domiciliarios están ocupados: se asignará solo apenas uno quede libre (o asígnalo a mano).`
+        : `Pedido #${c.pedido.id} listo: no hay domiciliarios en turno. Actívalos en la pestaña Domiciliarios o asígnalo a mano.`);
+      c.alerta.domiciliario = true;
+      avisar(c);
+    }
+  }
+}
+let timerReparto = null;
+function programarReparto() { clearTimeout(timerReparto); timerReparto = setTimeout(repartir, 300); }
+setInterval(repartir, 60000).unref(); // por si algún cambio no avisó
+
+// botones del domiciliario por WhatsApp: «Ya lo recogí» y «Entregado»
+async function respuestaDomiciliario(m) {
+  const [, convId, pedidoId, accion] = m.boton.id.split("|");
+  const c = convs[convId];
+  const p = c && c.pedido;
+  // solo el domiciliario asignado puede responder por el pedido
+  if (!p || p.id !== pedidoId || !p.domiciliario || wa.telWa(p.domiciliario.telefono) !== m.from) return;
+  if (!pedidoActivo(p)) return wa.texto(m.from, `El pedido #${pedidoId} ya no está activo (${nombreEstado(p)}).`).catch(() => {});
+  if (accion === "recogido") {
+    if (p.estadoIdx >= 5) return;
+    cambiarEstado(c, 5);
+    anotar(c, `${p.domiciliario.nombre} recogió el pedido.`);
+    wa.botones(m.from, `¡Listo! Pedido #${p.id} en camino. Cuando lo entregues, toca el botón.`, [{ id: `dm|${c.id}|${p.id}|entregado`, title: "✅ Entregado" }]).catch(() => {});
+  } else if (accion === "entregado") {
+    cambiarEstado(c, 6);
+    anotar(c, `${p.domiciliario.nombre} entregó el pedido.`);
+    wa.texto(m.from, "¡Gracias! Quedas libre para el siguiente pedido. 💚").catch(() => {});
+  }
+  avisar(c);
+}
+// domiciliario de la lista que escribe a mano
+function domiciliarioPorNumero(numero) {
+  return domiciliarios.find((d) => wa.telWa(d.telefono) === numero) || null;
 }
 
 /* ---------------- El cliente por WhatsApp ---------------- */
@@ -500,6 +644,17 @@ function barrioCercano(lat, lng) {
 async function entranteWhatsApp(m) {
   wa.leido(m.id);
   if (m.boton && m.boton.id.startsWith("ub|")) return respuestaRestaurante(m);
+  if (m.boton && m.boton.id.startsWith("dm|")) return respuestaDomiciliario(m);
+  // un domiciliario de la lista que escribe a mano (no es cliente): se le pasa al equipo
+  const dom = !buscarConvWa(m.from) && domiciliarioPorNumero(m.from);
+  if (dom) {
+    const cDom = ocupados().get(dom.id);
+    if (cDom && m.texto) alertaOperador(cDom, `Mensaje de ${dom.nombre} (domiciliario, pedido #${cDom.pedido.id}): ${m.texto.slice(0, 600)}`);
+    wa.texto(m.from, cDom
+      ? "Recibido, se lo pasamos al equipo UbaDomi. Para el pedido usa los botones. 🙏"
+      : `Hola ${dom.nombre.split(" ")[0]} 👋 ${dom.enTurno ? "Estás en turno: te escribimos aquí cuando tengas un pedido." : "Aún no estás en turno; el equipo te activa en el panel."}`).catch(() => {});
+    return;
+  }
   // un restaurante con un pedido abierto que escribe a mano: se le pasa al equipo
   const cRest = !buscarConvWa(m.from) && conversacionDeRestaurante(m.from);
   if (cRest) {
@@ -793,6 +948,22 @@ async function apiOperador(req, res, url, partes) {
     }
   }
 
+  if (partes[2] === "domiciliarios") {
+    if (req.method === "GET") return json(res, 200, { domiciliarios: estadoDomiciliarios() });
+    if (req.method === "PUT") {
+      const b = await leerCuerpo(req);
+      if (!Array.isArray(b.domiciliarios)) return json(res, 400, { error: "Lista de domiciliarios inválida." });
+      const previos = new Map(domiciliarios.map((d) => [d.id, d]));
+      const lista = b.domiciliarios.slice(0, 100).map((d) => limpiarDomiciliario(d, d && previos.get(String(d.id))));
+      const malos = lista.map((x, i) => (x ? null : i + 1)).filter(Boolean);
+      if (malos.length) return json(res, 400, { error: `El domiciliario #${malos.join(", #")} necesita nombre.` });
+      domiciliarios = lista;
+      guardarDomiciliarios();
+      repartir(); // alguien pudo entrar en turno
+      return json(res, 200, { domiciliarios: estadoDomiciliarios() });
+    }
+  }
+
   const c = partes[2] === "conversaciones" && convs[partes[3]];
   if (!c) return json(res, 404, { error: "Conversación no encontrada." });
   const accion = partes[4] || "";
@@ -880,6 +1051,9 @@ async function apiOperador(req, res, url, partes) {
     const motivo = txt(b.motivo, 200);
     c.pedido.cancelado = { t: Date.now(), por: "operador", motivo };
     agregarMensaje(c, "sistema", `Pedido #${c.pedido.id} cancelado${motivo ? ": " + motivo : "."} Si quieres, te ayudamos con otro pedido.`);
+    const dom = c.pedido.domiciliario && wa && wa.activo && wa.telWa(c.pedido.domiciliario.telefono);
+    if (dom) wa.texto(dom, `El pedido #${c.pedido.id} fue cancelado. No tienes que llevarlo.`).catch(() => {});
+    programarReparto(); // su domiciliario queda libre
     avisar(c);
     return json(res, 200, { ok: true });
   }
@@ -889,10 +1063,17 @@ async function apiOperador(req, res, url, partes) {
     const e = num(b.estadoIdx, 0, 6);
     if (e == null) return json(res, 400, { error: "Estado inválido." });
     if (b.domiciliario && txt(b.domiciliario.nombre, 60)) {
-      c.pedido.domiciliario = { nombre: txt(b.domiciliario.nombre, 60), vehiculo: txt(b.domiciliario.vehiculo, 80), telefono: txt(b.domiciliario.telefono, 20) };
+      const d = { nombre: txt(b.domiciliario.nombre, 60), vehiculo: txt(b.domiciliario.vehiculo, 80), telefono: txt(b.domiciliario.telefono, 20) };
+      const deLista = domiciliarioDeLista(d);
+      const antes = c.pedido.domiciliario;
+      c.pedido.domiciliario = deLista ? Object.assign({ id: deLista.id }, d) : d;
+      c.pedido.esperaDomiciliario = null;
+      // si lo cambió por otro de la lista, al nuevo le llega el pedido por WhatsApp
+      if (deLista && (!antes || antes.id !== deLista.id)) { deLista.ultimo = Date.now(); guardarDomiciliarios(); if (e >= 3) notificarDomiciliario(c); }
     }
     cambiarEstado(c, e);
     c.alerta = null;
+    programarReparto(); // el domiciliario anterior pudo quedar libre
     avisar(c);
     return json(res, 200, { ok: true });
   }

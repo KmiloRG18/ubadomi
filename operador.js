@@ -135,6 +135,7 @@
     $("#quienSoy").textContent = "Atiendes como: " + (op.nombre || "UbaDomi");
     pintarSonido();
     try { await cargarLista(); } catch (e) { return; }
+    cargarDomiciliarios().catch(() => {});
     conectar();
     cargarComercios();
   }
@@ -151,6 +152,7 @@
     op.es.onmessage = (m) => {
       let d; try { d = JSON.parse(m.data); } catch (e) { return; }
       if (op.tab === "resumen") refrescarResumenPronto();
+      if (op.tab === "domiciliarios") refrescarDomsPronto();
       if (d.tipo === "eliminada") {
         op.convs = op.convs.filter((c) => c.id !== d.id);
         if (op.sel === d.id) { op.sel = null; op.conv = null; $("#chatOp").classList.add("d-none"); $("#sinSeleccion").classList.remove("d-none"); $("#detalle").classList.add("d-none"); $("#detalleVacio").classList.remove("d-none"); }
@@ -549,9 +551,51 @@
   function cambiarTab(t) {
     op.tab = t;
     $$(".tabs-op [data-tab]").forEach((b) => b.classList.toggle("activo", b.dataset.tab === t));
-    ["chats", "comercios", "resumen"].forEach((x) => $("#tab-" + x).classList.toggle("d-none", x !== t));
+    ["chats", "comercios", "domiciliarios", "resumen"].forEach((x) => $("#tab-" + x).classList.toggle("d-none", x !== t));
+    if (t === "domiciliarios") cargarDomiciliarios().catch((e) => aviso(e.message));
     if (t === "comercios" && !op.aliados) cargarAliadosOp();
     if (t === "resumen") cargarResumen();
+  }
+
+  /* ---------------- Domiciliarios ---------------- */
+  // La asignación la hace el servidor; aquí se arma la lista y quién está en turno.
+  const ESTADO_DOM = { libre: ["Libre", "ok"], ocupado: ["Ocupado", "ocupado"], fuera: ["Fuera de turno", "fuera"] };
+  async function cargarDomiciliarios() {
+    const j = await api("GET", "/domiciliarios");
+    op.doms = j.domiciliarios || [];
+    pintarDomiciliarios();
+  }
+  let timerDoms = null;
+  function refrescarDomsPronto() { clearTimeout(timerDoms); timerDoms = setTimeout(() => cargarDomiciliarios().catch(() => {}), 800); }
+  async function guardarDomiciliarios(lista, msj) {
+    try {
+      const j = await api("PUT", "/domiciliarios", { domiciliarios: lista.map((d) => ({ id: d.id, nombre: d.nombre, telefono: d.telefono, vehiculo: d.vehiculo, enTurno: !!d.enTurno })) });
+      op.doms = j.domiciliarios || [];
+      pintarDomiciliarios();
+      if (msj) aviso(msj);
+    } catch (e) { aviso(e.message); cargarDomiciliarios().catch(() => {}); }
+  }
+  function pintarDomiciliarios() {
+    const l = op.doms || [];
+    $("#nombresDom").innerHTML = l.map((d) => `<option value="${esc(d.nombre)}"></option>`).join("");
+    if (!$("#listaDom")) return;
+    const libres = l.filter((d) => d.estado === "libre").length, ocupados = l.filter((d) => d.estado === "ocupado").length;
+    $("#resumenDom").textContent = l.length ? `${libres} libre${libres === 1 ? "" : "s"} · ${ocupados} ocupado${ocupados === 1 ? "" : "s"}` : "";
+    $("#listaDom").innerHTML = l.length ? l.map((d) => {
+      const [txt, cls] = ESTADO_DOM[d.estado] || ESTADO_DOM.fuera;
+      return `<li class="dom-fila">
+        <div class="flex-grow-1" style="min-width:0">
+          <div class="fw-semibold">${esc(d.nombre)} <span class="dom-estado ${cls}">${txt}</span></div>
+          <div class="small text-muted">${[d.vehiculo, d.telefono].filter(Boolean).map(esc).join(" · ") || "Sin datos de contacto"}</div>
+          ${d.pedido ? `<button type="button" class="btn btn-link btn-sm p-0" data-abrir-conv="${esc(d.pedido.conv)}">Pedido #${esc(d.pedido.id)} · ${esc(d.pedido.cliente)} (${esc(d.pedido.estado)})</button>` : ""}
+        </div>
+        <div class="form-check form-switch mb-0" title="Solo se le asignan pedidos si está en turno">
+          <input class="form-check-input" type="checkbox" role="switch" id="turno-${esc(d.id)}" data-turno="${esc(d.id)}" ${d.enTurno ? "checked" : ""}>
+          <label class="form-check-label small" for="turno-${esc(d.id)}">En turno</label>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-danger" data-borrar-dom="${esc(d.id)}" title="Quitar de la lista"><i class="bi bi-trash"></i></button>
+      </li>`;
+    }).join("") : `<li class="text-muted small">Aún no hay domiciliarios. Agrega el primero arriba y ponlo «En turno».</li>`;
   }
 
   /* ---------------- Comercios aliados ---------------- */
@@ -865,6 +909,34 @@
       cambiarEstado(op.conv.pedido.estadoIdx, true);
     });
     $("#formNota").addEventListener("submit", agregarNota);
+    // domiciliarios
+    $("#formDom").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const nuevo = { nombre: $("#nDomNombre").value.trim(), telefono: $("#nDomTelefono").value.trim(), vehiculo: $("#nDomVehiculo").value.trim(), enTurno: true };
+      if (!nuevo.nombre) return;
+      guardarDomiciliarios((op.doms || []).concat(nuevo), nuevo.nombre + " quedó en turno").then(() => $("#formDom").reset());
+    });
+    $("#listaDom").addEventListener("change", (e) => {
+      const s = e.target.closest("[data-turno]"); if (!s) return;
+      const l = (op.doms || []).map((d) => (d.id === s.dataset.turno ? Object.assign({}, d, { enTurno: s.checked }) : d));
+      const d = l.find((x) => x.id === s.dataset.turno);
+      guardarDomiciliarios(l, d.nombre + (s.checked ? " está en turno" : " salió de turno"));
+    });
+    $("#listaDom").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-borrar-dom]");
+      if (b) {
+        const d = (op.doms || []).find((x) => x.id === b.dataset.borrarDom);
+        if (d && confirm(`¿Quitar a ${d.nombre} de la lista de domiciliarios?`)) guardarDomiciliarios(op.doms.filter((x) => x !== d), d.nombre + " salió de la lista");
+        return;
+      }
+      const a = e.target.closest("[data-abrir-conv]");
+      if (a) { cambiarTab("chats"); seleccionar(a.dataset.abrirConv); }
+    });
+    // al escribir el nombre de uno de la lista en el pedido, se llenan su vehículo y celular
+    $("#dNombre").addEventListener("change", () => {
+      const d = (op.doms || []).find((x) => x.nombre === $("#dNombre").value.trim());
+      if (d) { $("#dVehiculo").value = d.vehiculo || ""; $("#dTelefono").value = d.telefono || ""; }
+    });
     $("#detalle").addEventListener("click", (e) => {
       if (e.target.closest("[data-copiar-restaurante]")) copiar(mensajeRestaurante());
       if (e.target.closest("[data-borrar-cliente]") && op.sel && op.conv) {

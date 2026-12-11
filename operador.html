@@ -46,6 +46,7 @@
         <nav class="tabs-op ms-3" role="tablist" aria-label="Secciones">
           <button type="button" class="activo" data-tab="chats" role="tab"><i class="bi bi-chat-dots"></i><span class="d-none d-md-inline"> Chats</span></button>
           <button type="button" data-tab="comercios" role="tab"><i class="bi bi-shop"></i><span class="d-none d-md-inline"> Comercios</span></button>
+          <button type="button" data-tab="domiciliarios" role="tab"><i class="bi bi-bicycle"></i><span class="d-none d-md-inline"> Domiciliarios</span></button>
           <button type="button" data-tab="resumen" role="tab"><i class="bi bi-bar-chart"></i><span class="d-none d-md-inline"> Resumen</span></button>
         </nav>
       </div>
@@ -133,6 +134,29 @@
             </div>
             <p id="errorAliado" class="text-danger small"></p>
           </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ PESTAÑA DOMICILIARIOS ============ -->
+    <section id="tab-domiciliarios" class="tab-op d-none">
+      <div class="container py-3 doms">
+        <div class="caja mb-3">
+          <h6><i class="bi bi-lightning-charge-fill text-warning"></i> Asignación automática</h6>
+          <p class="small text-muted mb-0">Cuando un pedido queda <strong>Listo</strong>, se asigna solo al domiciliario <strong>en turno</strong> que lleva más tiempo sin pedido. Si todos están ocupados, el pedido espera y se asigna apenas uno entregue. Si el domiciliario tiene WhatsApp y le escribió «hola» a UbaDomi en las últimas 24 h, le llega el pedido con los botones «Ya lo recogí» y «Entregado». Siempre puedes cambiarlo a mano en el pedido.</p>
+        </div>
+        <form id="formDom" class="caja mb-3" autocomplete="off">
+          <h6><i class="bi bi-person-plus"></i> Agregar domiciliario</h6>
+          <div class="row g-2 align-items-end">
+            <div class="col-md-4"><label class="form-label small fw-bold mb-1" for="nDomNombre">Nombre</label><input id="nDomNombre" class="form-control form-control-sm" maxlength="60" required placeholder="Ej. Carlos Rodríguez" /></div>
+            <div class="col-md-3"><label class="form-label small fw-bold mb-1" for="nDomTelefono">Celular (WhatsApp)</label><input id="nDomTelefono" class="form-control form-control-sm" maxlength="20" inputmode="tel" placeholder="3001234567" /></div>
+            <div class="col-md-3"><label class="form-label small fw-bold mb-1" for="nDomVehiculo">Vehículo</label><input id="nDomVehiculo" class="form-control form-control-sm" maxlength="80" placeholder="Moto · ABC12D" /></div>
+            <div class="col-md-2"><button class="btn btn-sm btn-verde w-100" type="submit"><i class="bi bi-plus-lg"></i> Agregar</button></div>
+          </div>
+        </form>
+        <div class="caja">
+          <h6 class="d-flex justify-content-between align-items-center"><span><i class="bi bi-people"></i> Equipo</span><span id="resumenDom" class="text-muted fw-normal text-none"></span></h6>
+          <ul id="listaDom" class="list-unstyled mb-0"></ul>
         </div>
       </div>
     </section>
@@ -254,7 +278,7 @@
             <div id="camposDomiciliario" class="mt-2">
               <label class="form-label small fw-bold mb-1">Domiciliario</label>
               <div class="row g-1">
-                <div class="col-12"><input id="dNombre" class="form-control form-control-sm" placeholder="Nombre" maxlength="60" /></div>
+                <div class="col-12"><input id="dNombre" class="form-control form-control-sm" placeholder="Nombre" maxlength="60" list="nombresDom" autocomplete="off" /><datalist id="nombresDom"></datalist></div>
                 <div class="col-7"><input id="dVehiculo" class="form-control form-control-sm" placeholder="Moto · placa" maxlength="80" /></div>
                 <div class="col-5"><input id="dTelefono" class="form-control form-control-sm" placeholder="Celular" maxlength="20" /></div>
               </div>

@@ -182,3 +182,14 @@ button, [role="button"], .tabs-op, .plantillas, .estados-op { -webkit-user-selec
 .estado-rest { font-size: .78rem; border-radius: 8px; padding: .3rem .55rem; margin: .35rem 0; background: #f3f4f6; }
 .estado-rest.ok { background: var(--menta); color: var(--verde-osc); }
 .estado-rest.mal { background: #fef2f2; color: #991b1b; }
+
+/* ---------- Domiciliarios ---------- */
+.doms { max-width: 900px; }
+.dom-fila { display: flex; align-items: center; gap: .75rem; padding: .65rem 0; border-top: 1px solid var(--borde); }
+.dom-fila:first-child { border-top: 0; }
+.dom-estado { display: inline-block; font-size: .7rem; font-weight: 700; padding: .1rem .5rem; border-radius: 50px; margin-left: .35rem; vertical-align: middle; }
+.dom-estado.ok { background: #dcfce7; color: #166534; }
+.dom-estado.ocupado { background: #fef3c7; color: #92400e; }
+.dom-estado.fuera { background: #f3f4f6; color: #6b7280; }
+.text-none { text-transform: none; letter-spacing: 0; }
+.doms .form-check-input:checked { background-color: var(--verde); border-color: var(--verde); }

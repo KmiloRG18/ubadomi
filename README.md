@@ -30,6 +30,7 @@ npm start
 | **WhatsApp** | Los clientes escriben al número de UbaDomi (piden autorización de datos en el primer mensaje). Los pedidos llegan al restaurante con botones «Aceptar» / «No disponible» / «Pedido listo», que mueven el estado solos. |
 | **Panel → Chats** | Responder, crear pedidos, escribir/llamar al restaurante, cambiar estados, notas internas. |
 | **Panel → Comercios** | Crear y editar aliados y sus menús (precios, agotados, ocultar). «Publicar cambios» los muestra en la página. |
+| **Panel → Domiciliarios** | Lista del equipo de reparto y quién está en turno. Cuando un pedido queda «Listo», se asigna solo al domiciliario libre que lleva más tiempo sin pedido; si todos están ocupados, espera y se asigna apenas uno entregue. |
 | **Panel → Resumen** | Pedidos, ventas, ticket promedio, calificaciones y ranking por restaurante. |
 
 ## Archivos
@@ -117,6 +118,13 @@ Para que los pedidos lleguen al restaurante por WhatsApp:
 - El aliado debe tener su celular en el panel → **Comercios → Teléfono**.
 - WhatsApp solo deja escribirle a alguien que haya escrito al número de UbaDomi en las **últimas 24 horas** (si no, haría falta una plantilla aprobada por Meta). Pídele al restaurante que escriba «hola» al iniciar el turno. Si el envío falla, el panel muestra una alerta para llamarlo, y el botón «Reenviar al restaurante por WhatsApp» lo intenta de nuevo.
 
+### Domiciliarios y asignación automática
+
+1. En el panel → **Domiciliarios** agrega a cada domiciliario con su celular y actívalo **En turno** cuando empiece a trabajar (apágalo cuando termine).
+2. Cuando el restaurante toca «Pedido listo» (o el equipo pone el pedido en «Listo»), el servidor lo asigna al domiciliario en turno que lleva más tiempo sin pedido y el estado pasa a «Asignado». El cliente ve su nombre.
+3. Si WhatsApp está conectado, al domiciliario le llega el pedido (restaurante, productos, cliente, dirección con enlace al mapa y valor a cobrar) con los botones **«Ya lo recogí»** (→ En camino) y **«Entregado»** (→ Entregado, y queda libre). Igual que con los restaurantes, debe escribir «hola» al número de UbaDomi al iniciar el turno por la ventana de 24 h.
+4. Si todos están ocupados, el pedido espera y se asigna solo apenas uno entregue; si nadie está en turno, el panel muestra una alerta. El equipo siempre puede cambiar el domiciliario a mano en el pedido.
+
 ### Seguridad incluida
 
 - Los precios, el domicilio y los datos del comercio de un pedido salen del menú del servidor, no del navegador.
@@ -125,7 +133,7 @@ Para que los pedidos lleguen al restaurante por WhatsApp:
 - Las peticiones a la API solo aceptan JSON, así que otra página no puede enviar formularios a nombre del visitante.
 - `datos/`, el código del servidor y los archivos de configuración no se sirven por la web.
 - Si usas Google Maps, restringe la API key a tu dominio en Google Cloud.
-- El webhook de WhatsApp solo acepta avisos firmados por Meta con la clave secreta de la app (`X-Hub-Signature-256`), ignora avisos repetidos y solo el número del restaurante del pedido puede aceptarlo o rechazarlo.
+- El webhook de WhatsApp solo acepta avisos firmados por Meta con la clave secreta de la app (`X-Hub-Signature-256`), ignora avisos repetidos, solo el número del restaurante del pedido puede aceptarlo o rechazarlo y solo el domiciliario asignado puede marcarlo recogido o entregado.
 - La conversación interna del asistente no se envía al navegador ni al panel.
 
 ## Pendientes conocidos
