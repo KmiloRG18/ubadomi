@@ -7,7 +7,7 @@ cliente lo sigue en vivo en el mapa. Pago en efectivo contra entrega.
 
 ## Cómo encenderlo
 
-Requisito: [Node.js](https://nodejs.org) 18 o superior. No usa librerías externas (no hace falta `npm install`).
+Requisito: [Node.js](https://nodejs.org) 18 o superior. La única librería externa es el SDK de Anthropic para el asistente: `npm install` la primera vez.
 
 ```
 npm start
@@ -46,6 +46,7 @@ npm start
 | `fotos/` | Fotos de aliados y productos subidas desde el panel (públicas, en WebP). |
 | `privacidad.html`, `terminos.html` | Política de datos (Ley 1581/2012) y términos del servicio. |
 | `bot.js` | Asistente con IA (Claude): instrucciones, herramientas y conversación. |
+| `pruebas/` | Pruebas automáticas (seguridad, asistente y WhatsApp simulados, domiciliarios, página en el navegador). Ver `pruebas/README.md`. |
 | `whatsapp.js` | Conexión con la API oficial de WhatsApp (Meta): envío de mensajes y verificación del webhook. |
 
 ## Fotos de los negocios

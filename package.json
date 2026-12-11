@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node servidor.js",
+    "test": "node pruebas/todas.mjs",
     "actualizar-osm": "node actualizar-osm.js",
     "check": "node --check app.js && node --check operador.js && node --check config.js && node --check restaurantes.js && node --check servidor.js && node --check actualizar-osm.js && node --check sw.js && node --check paginas.js && node --check bot.js && node --check whatsapp.js"
   },
